@@ -1025,8 +1025,6 @@ bind(ReplicatedStorage:GetAttributeChangedSignal("BossActive"), function()
     end
 end)
 
-### Blok 2 van 2 (plak dit direct onder Blok 1)
-
 -- ==========================================
 -- 6. AUTO BLAST + BOSS FIELD BALL SWEEP (v3.4 FIX)
 -- ==========================================
