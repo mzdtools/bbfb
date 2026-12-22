@@ -1,6 +1,6 @@
 -- =====================================================================
---  MzD Hub v3.2 | Crystal-Obsidian Edition
---  Dynamische Boss Ball Run + Safe Step Assist + Draggable Mini-Square
+--  MzD Hub v3.4 | Crystal-Obsidian Edition (Blok 1/2)
+--  Boss Field Ball Sweep + Safe Step Assist + Smart Golden Wheel
 -- =====================================================================
 if not game:IsLoaded() then
     game.Loaded:Wait()
@@ -28,6 +28,7 @@ if getgenv then
     for _, cleanupKey in ipairs({
         "MzDHub_Cleanup", "MzD_RingTest_Cleanup", "MzD_BossBall_Cleanup",
         "MzD_Upgrade_Cleanup", "MzD_TrainZone_Cleanup", "MzD_BallSpy_Cleanup",
+        "MzD_Wheel_Cleanup",
     }) do
         if type(getgenv()[cleanupKey]) == "function" then
             pcall(getgenv()[cleanupKey], false)
@@ -51,6 +52,9 @@ local defaultCfg = {
     AutoRebirth = true,
     AutoUpgradeBrainrots = true,
 
+    AutoWheel = true,
+    WheelSaveForGolden = true,
+
     AutoBlast = false,
     AutoSellWhenFull = true,
     BossBallMagnet = true,
@@ -64,19 +68,17 @@ local defaultCfg = {
 }
 
 local TUNING = {
-    -- Boss Ball Run & Magnet (veilig onder de 60-stud anti-TP)
+    -- Boss Ball Sweep & Magnet (veilig onder de 60-stud anti-TP)
     BossBallDetectRange = 48,
     BossBallMaxStep = 20,
     BossBallStepInterval = 0.06,
     BossBallTouchRadius = 4.5,
     BossBallVisitedCooldown = 1.8,
     BossBallBackTolerance = 3.0,
-    BossBallMaxHeightDiff = 14,
-    BossBallMaxLateralDetour = 65,
-    BossBallLateralPenalty = 0.45,
+    BossBallMaxHeightDiff = 18,
     BossRunTimeout = 16,
+    BossRunCooldown = 2.0,
     BossRunTick = 0.08,
-    BossRunArrivalDist = 8,
     BossStuckJumpSec = 0.4,
     BossStuckAbortSec = 2.2,
 
@@ -85,6 +87,11 @@ local TUNING = {
     ChargeTimeout = 1.5,
     FlightTimeout = 12,
     BlastZoneCycleWait = 0.25,
+
+    -- Auto Wheel Spin (remote, geen TP)
+    WheelSyncInterval = 30,
+    WheelCapWarnSec = 15,
+    WheelSpinTimeoutBase = 5,
 
     -- Watchdog / Anti-AFK / UI
     WatchdogInterval = 20,
@@ -97,7 +104,7 @@ if getgenv then
     if type(getgenv().MzD) ~= "table" then
         getgenv().MzD = {}
     end
-    getgenv().MzD_Version = 9
+    getgenv().MzD_Version = 11
     for k, v in pairs(defaultCfg) do
         if getgenv().MzD[k] == nil then
             getgenv().MzD[k] = v
@@ -133,6 +140,16 @@ local State = {
     maxedCount = 0,
     maxLvl = 1,
     slotLinesText = "Base laden...",
+
+    -- Wheel Spin state
+    wheelSpins = 0,
+    wheelFreeHeld = 0,
+    wheelMaxFree = 10,
+    wheelTimeLeft = nil,
+    wheelSpinning = false,
+    wheelTotalSpins = 0,
+    wheelGoldenActive = false,
+    wheelStatus = "Laden...",
 }
 
 local conns, restoreGameConns, uiSyncCallbacks = {}, {}, {}
@@ -182,12 +199,18 @@ local function fmtTime(sec)
     return string.format("%02d:%02d:%02d", h, m, s)
 end
 
+local function fmtMmSs(sec)
+    if sec == nil then return "MAX" end
+    sec = math.max(0, math.floor(tonumber(sec) or 0))
+    return string.format("%02d:%02d", math.floor(sec / 60), sec % 60)
+end
+
 local function isBossActive()
     return ReplicatedStorage:GetAttribute("BossActive") == true
 end
 
 -- ==========================================
--- REMOTES & MODULES (in tabel voor schone locals)
+-- REMOTES & MODULES
 -- ==========================================
 local Rem = {}
 do
@@ -241,6 +264,13 @@ do
     Rem.RebirthDone = Rebirth and Rebirth:FindFirstChild("RebirthDone")
     local Economy = Remotes and Remotes:FindFirstChild("Economy")
     Rem.EconomyRebirth = Economy and Economy:FindFirstChild("Rebirth")
+
+    local Wheel = Remotes and Remotes:FindFirstChild("Wheel")
+    Rem.WheelRequestSpin = Wheel and Wheel:FindFirstChild("RequestSpin")
+    Rem.WheelSpinResult = Wheel and Wheel:FindFirstChild("SpinResult")
+    Rem.WheelSpinGranted = Wheel and Wheel:FindFirstChild("SpinGranted")
+    Rem.WheelUpdated = Wheel and Wheel:FindFirstChild("WheelUpdated")
+    Rem.GetWheelState = Wheel and Wheel:FindFirstChild("GetWheelState")
 end
 
 local Mods = {}
@@ -258,6 +288,10 @@ if SharedConfig then
     pcall(function() Mods.RebirthConfig = require(SharedConfig:WaitForChild("RebirthConfig", 5)) end)
     pcall(function() Mods.BrainrotData = require(SharedConfig:WaitForChild("BrainrotData", 5)) end)
     pcall(function() Mods.BossEventConfig = require(SharedConfig:WaitForChild("BossEventConfig", 5)) end)
+    pcall(function()
+        local wc = SharedConfig:FindFirstChild("WheelConfig")
+        if wc then Mods.WheelConfig = require(wc) end
+    end)
 end
 
 -- ==========================================
@@ -357,7 +391,6 @@ do
         end
     end
 
-    -- Fix: pas cachen zodra #list > 0 (voorkomt lege cache bij laat laden van BookConfig)
     local function getCatalogBooks()
         if catalogBooks and #catalogBooks > 0 then return catalogBooks end
         if not Mods.BookConfig then return {} end
@@ -388,9 +421,7 @@ do
                 return a.price > b.price
             end)
         end
-        if #list > 0 then
-            catalogBooks = list
-        end
+        if #list > 0 then catalogBooks = list end
         return list
     end
 
@@ -687,22 +718,36 @@ local collectAllBaseCashNow
 do
     local ownedSlotsByKey, dynamicCache, brainrotNameCache = {}, {}, {}
     local cachedMaxLvlRebirths = -1
-    local activeBasesFolder = Workspace:FindFirstChild("ActiveBases")
+    local activeBasesFolder = Workspace:WaitForChild("ActiveBases", 10)
 
     local function registerSlotModel(model)
         if not (model and model:IsA("Model")) then return end
         local slotKey = model:GetAttribute("SlotKey")
-        if slotKey and model:GetAttribute("OwnerUserId") == LocalPlayer.UserId then ownedSlotsByKey[slotKey] = model end
+        if slotKey and model:GetAttribute("OwnerUserId") == LocalPlayer.UserId then
+            ownedSlotsByKey[slotKey] = model
+        elseif slotKey and ownedSlotsByKey[slotKey] == model then
+            ownedSlotsByKey[slotKey] = nil
+        end
     end
 
     if activeBasesFolder then
         for _, d in ipairs(activeBasesFolder:GetDescendants()) do
-            if d:IsA("Model") and d:GetAttribute("SlotKey") then registerSlotModel(d) end
+            if d:IsA("Model") and d:GetAttribute("SlotKey") then
+                registerSlotModel(d)
+                bind(d:GetAttributeChangedSignal("OwnerUserId"), function()
+                    registerSlotModel(d)
+                end)
+            end
         end
         bind(activeBasesFolder.DescendantAdded, function(d)
             if d:IsA("Model") then
                 task.defer(function()
-                    if State.alive and d.Parent then registerSlotModel(d) end
+                    if State.alive and d.Parent then
+                        registerSlotModel(d)
+                        bind(d:GetAttributeChangedSignal("OwnerUserId"), function()
+                            registerSlotModel(d)
+                        end)
+                    end
                 end)
             end
         end)
@@ -829,7 +874,6 @@ end
 
 -- ==========================================
 -- 5. SERVER-SYNCED BOSS BALLS (GROND + LUCHT)
---    + Heartbeat netjes via bind() zodat er nooit leaks zijn
 -- ==========================================
 local bossGround = {
     runId = nil,
@@ -866,7 +910,7 @@ local function stepBossGroundMagnet()
     if not bossGround.active then return end
     if not (cfg.BossBallMagnet and cfg.BossStepAssist) then return end
     if State.blastInFlight then return end
-    if not isBossActive() then stopBossGround(); return end
+    if not isBossActive() then return end
 
     local now = os.clock()
     if now - bossGround.lastStepTick < TUNING.BossBallStepInterval then return end
@@ -894,7 +938,7 @@ local function stepBossGroundMagnet()
                 local dist = flat.Magnitude
                 if dist <= TUNING.BossBallTouchRadius then
                     b.visitedAt = now
-                elseif dist < bestDist and flat:Dot(runDir) >= -TUNING.BossBallBackTolerance then
+                elseif dist < bestDist and (State.bossRunActive or flat:Dot(runDir) >= -TUNING.BossBallBackTolerance) then
                     bestDist = dist
                     bestBall = b
                 end
@@ -914,14 +958,12 @@ local function stepBossGroundMagnet()
                 myPos.Z + flat.Unit.Z * stepLen
             )
             hrp.CFrame = CFrame.new(targetPos) * hrp.CFrame.Rotation
-            -- Voorkomheen en weer springen terwijl server ChasePropsHit verwerkt
             if (dist - stepLen) <= TUNING.BossBallTouchRadius then
                 bestBall.visitedAt = now
             end
         end
     end
 end
--- Veilig gekoppeld via bind() in globale conns-tabel
 bind(RunService.Heartbeat, stepBossGroundMagnet)
 
 if Rem.ChasePropsSpawn and Rem.ChasePropsSpawn:IsA("RemoteEvent") then
@@ -982,9 +1024,15 @@ bind(ReplicatedStorage:GetAttributeChangedSignal("BossActive"), function()
         bossAir.balls = {}
     end
 end)
+```
 
+---
+
+### Blok 2 van 2 (plak dit direct onder Blok 1)
+
+```lua
 -- ==========================================
--- 6. AUTO BLAST + DYNAMISCHE BOSS BALL RUN / FAST-TP
+-- 6. AUTO BLAST + BOSS FIELD BALL SWEEP (v3.4 FIX)
 -- ==========================================
 local ringSteer = {
     rings = {},
@@ -1185,10 +1233,10 @@ local function ensureInBlastZone()
     return LocalPlayer:GetAttribute("InBlastZone") == true
 end
 
--- Dynamische keuze voor het beste volgend bal-doel richting de BlastZone
-local function pickNextGroundBall(myPos, zoneDir, rightDir, distToZone)
+-- v3.4 fix: pakt de dichtstbijzijnde ongeraakte grondbal op het hele veld
+local function pickNextGroundBall(myPos)
     local now = os.clock()
-    local bestBall, bestScore = nil, math.huge
+    local bestBall, bestDist = nil, math.huge
     for _, b in pairs(bossGround.balls) do
         if not b.hit and not (b.visitedAt and (now - b.visitedAt) < TUNING.BossBallVisitedCooldown) then
             local delta = b.pos - myPos
@@ -1197,18 +1245,9 @@ local function pickNextGroundBall(myPos, zoneDir, rightDir, distToZone)
                 local dist = flat.Magnitude
                 if dist <= TUNING.BossBallTouchRadius then
                     b.visitedAt = now
-                else
-                    local fd = flat:Dot(zoneDir)
-                    local ld = math.abs(flat:Dot(rightDir))
-                    if fd >= -TUNING.BossBallBackTolerance
-                        and fd <= (distToZone + 6)
-                        and ld <= TUNING.BossBallMaxLateralDetour then
-                        local score = math.max(0, fd) + (ld * TUNING.BossBallLateralPenalty) + (fd < 0 and 8 or 0)
-                        if score < bestScore then
-                            bestScore = score
-                            bestBall = b
-                        end
-                    end
+                elseif dist < bestDist then
+                    bestDist = dist
+                    bestBall = b
                 end
             end
         end
@@ -1216,13 +1255,8 @@ local function pickNextGroundBall(myPos, zoneDir, rightDir, distToZone)
     return bestBall
 end
 
--- Dynamisch terugrennen over het veld terwijl we elke Boss-bal op de route pakken
+local lastBossRunTick = 0
 local function runBackCollectingBossBalls()
-    local zonePart = getBlastPart()
-    if not zonePart then return end
-
-    local zoneCenter = zonePart.Position
-    local arrivalDist = math.max(TUNING.BossRunArrivalDist, math.min(zonePart.Size.X, zonePart.Size.Z) * 0.35)
     local startT = os.clock()
     local lastProgressT = startT
     local lastPos = nil
@@ -1232,7 +1266,6 @@ local function runBackCollectingBossBalls()
     State.currentMode = "BOSS RUN"
 
     while State.alive and cfg.AutoBlast and cfg.BossBallMagnet and not State.blastInFlight do
-        if LocalPlayer:GetAttribute("InBlastZone") == true then break end
         if not isBossActive() and countGroundBallsLeft() == 0 then break end
         if (os.clock() - startT) > TUNING.BossRunTimeout then break end
 
@@ -1246,22 +1279,17 @@ local function runBackCollectingBossBalls()
         if hum.PlatformStand then hum.PlatformStand = false end
 
         local myPos = hrp.Position
-        local toZoneFlat = Vector3.new(zoneCenter.X - myPos.X, 0, zoneCenter.Z - myPos.Z)
-        local distToZone = toZoneFlat.Magnitude
-        if distToZone <= arrivalDist then break end
-
-        local zoneDir = toZoneFlat.Unit
-        local rightDir = Vector3.new(-zoneDir.Z, 0, zoneDir.X)
-        bossGround.preferredDir = zoneDir
-
-        local targetBall = pickNextGroundBall(myPos, zoneDir, rightDir, distToZone)
-        local moveTarget
-        if targetBall then
-            moveTarget = Vector3.new(targetBall.pos.X, myPos.Y, targetBall.pos.Z)
-        else
-            moveTarget = getSafeSlopeCFrame(zoneCenter, char, 1).Position
+        local targetBall = pickNextGroundBall(myPos)
+        if not targetBall then
+            break
         end
-        hum:MoveTo(moveTarget)
+
+        local flatToBall = Vector3.new(targetBall.pos.X - myPos.X, 0, targetBall.pos.Z - myPos.Z)
+        if flatToBall.Magnitude > 0.01 then
+            bossGround.preferredDir = flatToBall.Unit
+        end
+
+        hum:MoveTo(Vector3.new(targetBall.pos.X, myPos.Y, targetBall.pos.Z))
 
         if lastPos then
             if (myPos - lastPos).Magnitude >= 0.35 then
@@ -1278,6 +1306,7 @@ local function runBackCollectingBossBalls()
 
     bossGround.preferredDir = nil
     State.bossRunActive = false
+    lastBossRunTick = os.clock()
     local char = LocalPlayer.Character
     local hum = char and char:FindFirstChildOfClass("Humanoid")
     local hrp = char and char:FindFirstChild("HumanoidRootPart")
@@ -1354,7 +1383,6 @@ local function hookDropRemote(inRemote, outRemote, isBlast)
         task.wait(TUNING.RevealSkipDelay)
         pcall(function() outRemote:FireServer() end)
         cleanupDropUI()
-        -- Fix: pas NA RevealComplete & UI-cleanup vrijgeven zodat AutoBlast niet te vroeg weg-teleporteert
         if isBlast then
             State.blastInFlight = false
             State.needsZoneReset = true
@@ -1428,16 +1456,26 @@ task.spawn(function()
             if checkAndSellIfFull() then
                 task.wait(0.4)
             else
-                if State.needsZoneReset then
+                -- v3.4 fix: eerst grondballen op het veld opruimen zolang Boss actief is
+                if cfg.BossBallMagnet
+                    and isBossActive()
+                    and countGroundBallsLeft() > 0
+                    and (os.clock() - lastBossRunTick) >= TUNING.BossRunCooldown then
+                    runBackCollectingBossBalls()
+                    State.needsZoneReset = true
+                    State.forceHardReset = false
+                end
+
+                if State.alive and cfg.AutoBlast and State.needsZoneReset then
                     local useHardReset = State.forceHardReset
                     State.needsZoneReset = false
                     State.forceHardReset = false
 
-                    -- Dynamisch kiezen: tijdens Boss + BossBallMagnet -> RENNEN i.p.v. TP!
                     if not useHardReset
                         and cfg.BossBallMagnet
                         and isBossActive()
-                        and LocalPlayer:GetAttribute("InBlastZone") ~= true then
+                        and countGroundBallsLeft() > 0
+                        and (os.clock() - lastBossRunTick) >= TUNING.BossRunCooldown then
                         runBackCollectingBossBalls()
                     else
                         State.currentMode = "FAST-TP"
@@ -1484,7 +1522,135 @@ task.spawn(function()
 end)
 
 -- ==========================================
--- 8. SILENT ANTI-AFK & WATCHDOG
+-- 8. AUTO WHEEL SPIN (SMART GOLDEN + 10/10 CAP-PROTECT, GEEN TP)
+-- ==========================================
+do
+    local goldenAttr = (Mods.WheelConfig and Mods.WheelConfig.GoldenAttribute) or "WheelGolden"
+    local spinDone = false
+    local lastDuration = 1.5
+    local lastSyncTick = 0
+
+    local function checkGoldenActive()
+        if ReplicatedStorage:GetAttribute(goldenAttr) == true then return true end
+        if Mods.WheelConfig and Mods.WheelConfig.GoldenActive then
+            local ok, res = pcall(Mods.WheelConfig.GoldenActive)
+            if ok and res == true then return true end
+        end
+        return false
+    end
+
+    local function applyWheelState(s)
+        if type(s) ~= "table" then return end
+        State.wheelSpins = tonumber(s.spins) or 0
+        State.wheelFreeHeld = tonumber(s.freeHeld) or 0
+        State.wheelMaxFree = tonumber(s.maxFree) or ((Mods.WheelConfig and Mods.WheelConfig.MaxFree) or 10)
+        State.wheelTimeLeft = tonumber(s.timeLeft)
+        State.wheelSpinning = (s.spinning == true)
+        if s.denied == "nospins" then spinDone = true end
+    end
+
+    local function syncWheelState()
+        if not Rem.GetWheelState then return end
+        lastSyncTick = os.clock()
+        local ok, s = pcall(function() return Rem.GetWheelState:InvokeServer() end)
+        if ok and type(s) == "table" then applyWheelState(s) end
+    end
+
+    local function doOneFastSpin()
+        if not Rem.WheelRequestSpin then return end
+        spinDone = false
+        lastDuration = 1.5
+        pcall(function() Rem.WheelRequestSpin:FireServer(true) end)
+
+        local t0 = os.clock()
+        while State.alive and not spinDone and (os.clock() - t0) < math.max(TUNING.WheelSpinTimeoutBase, lastDuration + 2.5) do
+            task.wait(0.1)
+        end
+        State.wheelTotalSpins = State.wheelTotalSpins + 1
+        task.wait(0.2)
+    end
+
+    if Rem.WheelUpdated and Rem.WheelUpdated:IsA("RemoteEvent") then
+        bind(Rem.WheelUpdated.OnClientEvent, function(s)
+            applyWheelState(s)
+            if type(s) == "table" and s.spinning == false then spinDone = true end
+        end)
+    end
+    if Rem.WheelSpinResult and Rem.WheelSpinResult:IsA("RemoteEvent") then
+        bind(Rem.WheelSpinResult.OnClientEvent, function(data)
+            if type(data) == "table" then lastDuration = tonumber(data.duration) or 1.5 end
+        end)
+    end
+    if Rem.WheelSpinGranted and Rem.WheelSpinGranted:IsA("RemoteEvent") then
+        bind(Rem.WheelSpinGranted.OnClientEvent, function() spinDone = true end)
+    end
+
+    bind(ReplicatedStorage:GetAttributeChangedSignal(goldenAttr), function()
+        State.wheelGoldenActive = checkGoldenActive()
+    end)
+
+    State.wheelGoldenActive = checkGoldenActive()
+    if Rem.GetWheelState then task.spawn(syncWheelState) end
+
+    task.spawn(function()
+        while State.alive do
+            local golden = checkGoldenActive()
+            State.wheelGoldenActive = golden
+
+            if Rem.WheelRequestSpin and Rem.GetWheelState then
+                if (os.clock() - lastSyncTick) >= TUNING.WheelSyncInterval then
+                    syncWheelState()
+                end
+
+                if cfg.AutoWheel then
+                    if golden and State.wheelSpins > 0 and not State.wheelSpinning then
+                        State.wheelStatus = "GOLDEN ACTIEF (Draaien!)"
+                        while State.alive and cfg.AutoWheel and checkGoldenActive() and State.wheelSpins > 0 do
+                            if not State.wheelSpinning then
+                                doOneFastSpin()
+                                syncWheelState()
+                            else
+                                task.wait(0.15)
+                            end
+                        end
+                    elseif (not cfg.WheelSaveForGolden) and State.wheelSpins > 0 and not State.wheelSpinning then
+                        State.wheelStatus = "Direct draaien"
+                        doOneFastSpin()
+                        syncWheelState()
+                    elseif cfg.WheelSaveForGolden and (not golden) and State.wheelSpins > 0 and not State.wheelSpinning then
+                        local atFreeCap = (State.wheelTimeLeft == nil)
+                            or (State.wheelFreeHeld >= State.wheelMaxFree)
+                            or (State.wheelFreeHeld >= (State.wheelMaxFree - 1) and (State.wheelTimeLeft or 999) <= TUNING.WheelCapWarnSec)
+
+                        if atFreeCap then
+                            State.wheelStatus = "Cap-protect (1 spin)"
+                            doOneFastSpin()
+                            syncWheelState()
+                        else
+                            State.wheelStatus = "Sparen voor Golden"
+                        end
+                    else
+                        if golden then State.wheelStatus = "Golden actief (0 spins)"
+                        elseif cfg.WheelSaveForGolden then State.wheelStatus = "Sparen voor Golden"
+                        else State.wheelStatus = "Wachten op spin" end
+                    end
+                else
+                    State.wheelStatus = "Uit"
+                end
+            else
+                State.wheelStatus = "Geen Wheel remotes"
+            end
+
+            if State.wheelTimeLeft and State.wheelTimeLeft > 0 then
+                State.wheelTimeLeft = math.max(0, State.wheelTimeLeft - 1)
+            end
+            task.wait(1)
+        end
+    end)
+end
+
+-- ==========================================
+-- 9. SILENT ANTI-AFK & WATCHDOG
 -- ==========================================
 if getconnections then
     pcall(function()
@@ -1537,7 +1703,7 @@ task.spawn(function()
 end)
 
 -- ==========================================
--- 9. CRYSTAL-OBSIDIAN v3.2 GUI + DRAGGABLE MINI-SQUARE
+-- 10. CRYSTAL-OBSIDIAN v3.4 GUI + DRAGGABLE MINI-SQUARE
 -- ==========================================
 local UI = {}
 do
@@ -1618,22 +1784,15 @@ do
         local dragging, moved, dragStart, startPos = false, false, nil, nil
         handle.InputBegan:Connect(function(input)
             if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-                dragging = true
-                moved = false
-                dragStart = input.Position
-                startPos = targetObj.Position
+                dragging = true; moved = false; dragStart = input.Position; startPos = targetObj.Position
             end
         end)
         bind(UserInputService.InputChanged, function(input)
             if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
                 local delta = input.Position - dragStart
-                if not moved and delta.Magnitude > TUNING.DragThresholdPx then
-                    moved = true
-                end
+                if not moved and delta.Magnitude > TUNING.DragThresholdPx then moved = true end
                 if moved then
-                    local nx = startPos.X.Offset + delta.X
-                    local ny = startPos.Y.Offset + delta.Y
-                    local cx, cy = clampToViewport(targetObj, nx, ny)
+                    local cx, cy = clampToViewport(targetObj, startPos.X.Offset + delta.X, startPos.Y.Offset + delta.Y)
                     targetObj.Position = UDim2.fromOffset(cx, cy)
                 end
             end
@@ -1641,16 +1800,11 @@ do
         bind(UserInputService.InputEnded, function(input)
             if dragging and (input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch) then
                 dragging = false
-                if not moved and onSimpleClick then
-                    onSimpleClick()
-                end
+                if not moved and onSimpleClick then onSimpleClick() end
             end
         end)
     end
 
-    -- ==========================================
-    -- HOOFDVENSTER (520 x 448)
-    -- ==========================================
     local vp = Workspace.CurrentCamera and Workspace.CurrentCamera.ViewportSize or Vector2.new(1280, 720)
     local main = Instance.new("Frame")
     main.Name = "MainWindow"
@@ -1671,20 +1825,15 @@ do
     })
     borderGrad.Rotation = 35
 
-    -- Subtiele achtergrondgloed bovenin
     local topGlow = Instance.new("Frame", main)
     topGlow.Size = UDim2.new(1, 0, 0, 120)
     topGlow.BackgroundColor3 = Color3.fromRGB(16, 42, 62)
     topGlow.BackgroundTransparency = 0.65
     topGlow.BorderSizePixel = 0
     local glowGrad = Instance.new("UIGradient", topGlow)
-    glowGrad.Transparency = NumberSequence.new({
-        NumberSequenceKeypoint.new(0, 0.25),
-        NumberSequenceKeypoint.new(1, 1),
-    })
+    glowGrad.Transparency = NumberSequence.new({ NumberSequenceKeypoint.new(0, 0.25), NumberSequenceKeypoint.new(1, 1) })
     glowGrad.Rotation = 90
 
-    -- Topbar
     local topbar = Instance.new("Frame", main)
     topbar.Size = UDim2.new(1, 0, 0, 46)
     topbar.BackgroundColor3 = C.Panel
@@ -1735,11 +1884,10 @@ do
     verTxt.Size = UDim2.fromScale(1, 1)
     verTxt.BackgroundTransparency = 1
     verTxt.Font = Enum.Font.Code
-    verTxt.Text = "v3.2"
+    verTxt.Text = "v3.4"
     verTxt.TextColor3 = C.Cyan
     verTxt.TextSize = 10
 
-    -- Live Status Pill in topbar
     local modePill = Instance.new("Frame", topbar)
     modePill.Size = UDim2.fromOffset(122, 22)
     modePill.Position = UDim2.new(1, -198, 0.5, -11)
@@ -1793,9 +1941,6 @@ do
     minBtn.MouseLeave:Connect(function() TweenService:Create(minBtn, TweenInfo.new(0.12), { BackgroundColor3 = C.Card }):Play() end)
     closeBtn.MouseButton1Click:Connect(function() cleanupAll(true) end)
 
-    -- ==========================================
-    -- VERSLEEPBAAR VIERKANTJE (MINIMIZED)
-    -- ==========================================
     local miniTile = Instance.new("Frame")
     miniTile.Name = "MzD_MiniSquare"
     miniTile.Size = UDim2.fromOffset(58, 58)
@@ -1861,9 +2006,6 @@ do
         end
     end)
 
-    -- ==========================================
-    -- KPI-KAARTEN + VOORTGANGSBALKEN
-    -- ==========================================
     local kpiStrip = Instance.new("Frame", main)
     kpiStrip.Size = UDim2.new(1, -24, 0, 62)
     kpiStrip.Position = UDim2.fromOffset(12, 54)
@@ -1924,7 +2066,6 @@ do
             barFill.BackgroundColor3 = accent
             barFill.BorderSizePixel = 0
             addCorner(barFill, 2)
-            s.Position = UDim2.fromOffset(9, 39)
             s.Visible = false
         end
         return v, s, barFill
@@ -1935,9 +2076,6 @@ do
     local kpiBaseVal, _, kpiBaseBar = mkKpi(0.55, 0.22, "BASE MAX", C.Cyan, true)
     local kpiBookVal, kpiBookSub = mkKpi(0.77, 0.23, "ACTIEF BOEK", C.Text, false)
 
-    -- ==========================================
-    -- NAVIGATIEBALK (SEGMENTED PILLS)
-    -- ==========================================
     local navWrap = Instance.new("Frame", main)
     navWrap.Size = UDim2.new(1, -24, 0, 34)
     navWrap.Position = UDim2.fromOffset(12, 124)
@@ -2089,9 +2227,6 @@ do
         return btn
     end
 
-    -- ==========================================
-    -- TAB 1: TRAINING & BASE
-    -- ==========================================
     local pageTrain = createTab("Training & Base", 0.00, 0.34)
     createToggleCard(pageTrain, "Book Training (Equip + Buy + 2x)", "Pakt beste boek, koopt betere & claimt 2x bonus", "AutoBookTrain", 1, function(on)
         if on then equipBestBookNow() end
@@ -2099,7 +2234,39 @@ do
     createToggleCard(pageTrain, "Auto TP Bonus TrainingZone", "Pakt vrije plek in X2/X3TrainingZone tijdens trainen", "AutoTrainZoneTP", 2)
     createToggleCard(pageTrain, "Auto Rebirth", "Rebirth zodra BrainPower het doel bereikt", "AutoRebirth", 3)
     createToggleCard(pageTrain, "Auto Max Base Brainrots", "Upgradet naar max en gaat zelf uit als alles MAX is", "AutoUpgradeBrainrots", 4)
-    createActionButton(pageTrain, "Collect All Cash Nu", C.BtnTeal, 5, function(btn)
+    createToggleCard(pageTrain, "Auto Wheel Spin (Fast)", "Remote zonder TP; maakt spins op via Fast Spin", "AutoWheel", 5)
+    createToggleCard(pageTrain, "Save voor Golden Wheel", "Spaart tot WheelGolden; draait 1 bij 10/10 cap", "WheelSaveForGolden", 6)
+
+    local wheelCard = Instance.new("Frame", pageTrain)
+    wheelCard.Size = UDim2.new(1, -2, 0, 50)
+    wheelCard.BackgroundColor3 = C.Panel
+    wheelCard.BorderSizePixel = 0
+    wheelCard.LayoutOrder = 7
+    addCorner(wheelCard, 9)
+    local wheelCardStroke = addStroke(wheelCard, C.Border, 1)
+
+    local wheelHdr = Instance.new("TextLabel", wheelCard)
+    wheelHdr.Size = UDim2.new(1, -20, 0, 14)
+    wheelHdr.Position = UDim2.fromOffset(10, 7)
+    wheelHdr.BackgroundTransparency = 1
+    wheelHdr.Font = Enum.Font.Code
+    wheelHdr.Text = "WHEEL STATUS  ·  Laden..."
+    wheelHdr.TextColor3 = C.Cyan
+    wheelHdr.TextSize = 10
+    wheelHdr.TextXAlignment = Enum.TextXAlignment.Left
+
+    local wheelInfoLbl = Instance.new("TextLabel", wheelCard)
+    wheelInfoLbl.Size = UDim2.new(1, -20, 0, 18)
+    wheelInfoLbl.Position = UDim2.fromOffset(10, 24)
+    wheelInfoLbl.BackgroundTransparency = 1
+    wheelInfoLbl.Font = Enum.Font.GothamMedium
+    wheelInfoLbl.TextColor3 = C.Text
+    wheelInfoLbl.TextSize = 11
+    wheelInfoLbl.TextXAlignment = Enum.TextXAlignment.Left
+    wheelInfoLbl.TextTruncate = Enum.TextTruncate.AtEnd
+    wheelInfoLbl.Text = "Spins: 0  ·  Free: 0/10  ·  Volgende: --:--  ·  Golden: Nee"
+
+    createActionButton(pageTrain, "Collect All Cash Nu", C.BtnTeal, 8, function(btn)
         local n = collectAllBaseCashNow()
         btn.Text = "Geïnd (" .. tostring(n) .. " slots)!"
         task.delay(1.2, function() if btn and btn.Parent then btn.Text = "Collect All Cash Nu" end end)
@@ -2110,14 +2277,12 @@ do
     slotsCard.AutomaticSize = Enum.AutomaticSize.Y
     slotsCard.BackgroundColor3 = C.Panel
     slotsCard.BorderSizePixel = 0
-    slotsCard.LayoutOrder = 6
+    slotsCard.LayoutOrder = 9
     addCorner(slotsCard, 9)
     addStroke(slotsCard, C.Border, 1)
     local scPad = Instance.new("UIPadding", slotsCard)
-    scPad.PaddingTop = UDim.new(0, 8)
-    scPad.PaddingBottom = UDim.new(0, 8)
-    scPad.PaddingLeft = UDim.new(0, 10)
-    scPad.PaddingRight = UDim.new(0, 10)
+    scPad.PaddingTop = UDim.new(0, 8); scPad.PaddingBottom = UDim.new(0, 8)
+    scPad.PaddingLeft = UDim.new(0, 10); scPad.PaddingRight = UDim.new(0, 10)
     local scLayout = Instance.new("UIListLayout", slotsCard)
     scLayout.Padding = UDim.new(0, 4)
 
@@ -2141,13 +2306,10 @@ do
     slotsLbl.TextYAlignment = Enum.TextYAlignment.Top
     slotsLbl.Text = "Base laden..."
 
-    -- ==========================================
-    -- TAB 2: BLAST & BOSS
-    -- ==========================================
     local pageBlast = createTab("Blast & Boss", 0.34, 0.33)
-    createToggleCard(pageBlast, "Auto Blast Farm", "Fast-TP normaal; rent tijdens Boss terug door ballen", "AutoBlast", 1)
+    createToggleCard(pageBlast, "Auto Blast Farm", "Fast-TP normaal; pakt tijdens Boss eerst grondballen", "AutoBlast", 1)
     createToggleCard(pageBlast, "Auto Sell (Als Vol)", "Verkoopt niet-favorieten bij volle inventory", "AutoSellWhenFull", 2)
-    createToggleCard(pageBlast, "Boss Ball Run & Luchtballen", "Dynamisch terugrennen langs alle grondballen + luchtdraft", "BossBallMagnet", 3)
+    createToggleCard(pageBlast, "Boss Ball Run & Luchtballen", "Rent langs alle grondballen op het veld + luchtdraft", "BossBallMagnet", 3)
     createToggleCard(pageBlast, "Magnet Step Assist", "Veilige stapjes (max 20 studs) op nabije grondballen", "BossStepAssist", 4)
     createToggleCard(pageBlast, "Skip Drop & Chase Cutscenes", "Slaat dozen/totem popups & boss-intro direct over", "SkipAllCutscenes", 5)
 
@@ -2179,11 +2341,7 @@ do
     bossInfoLbl.TextXAlignment = Enum.TextXAlignment.Left
     bossInfoLbl.Text = "Boss: NEE  ·  Grondballen over: 0  ·  Lucht: 0"
 
-    -- ==========================================
-    -- TAB 3: STATS & DEBUG (OVERZICHTELIJKE KAARTEN)
-    -- ==========================================
     local pageSystem = createTab("Stats & Debug", 0.67, 0.33)
-
     local infoStrip = Instance.new("Frame", pageSystem)
     infoStrip.Size = UDim2.new(1, -2, 0, 48)
     infoStrip.BackgroundColor3 = C.Panel
@@ -2198,23 +2356,12 @@ do
         f.Position = UDim2.new(xScale, 6, 0, 6)
         f.BackgroundTransparency = 1
         local h = Instance.new("TextLabel", f)
-        h.Size = UDim2.new(1, 0, 0, 12)
-        h.BackgroundTransparency = 1
-        h.Font = Enum.Font.Code
-        h.Text = title
-        h.TextColor3 = C.Muted
-        h.TextSize = 9
-        h.TextXAlignment = Enum.TextXAlignment.Left
+        h.Size = UDim2.new(1, 0, 0, 12); h.BackgroundTransparency = 1
+        h.Font = Enum.Font.Code; h.Text = title; h.TextColor3 = C.Muted; h.TextSize = 9; h.TextXAlignment = Enum.TextXAlignment.Left
         local v = Instance.new("TextLabel", f)
-        v.Size = UDim2.new(1, 0, 0, 20)
-        v.Position = UDim2.fromOffset(0, 13)
-        v.BackgroundTransparency = 1
-        v.Font = Enum.Font.GothamBold
-        v.Text = "—"
-        v.TextColor3 = C.Text
-        v.TextSize = 12
-        v.TextXAlignment = Enum.TextXAlignment.Left
-        v.TextTruncate = Enum.TextTruncate.AtEnd
+        v.Size = UDim2.new(1, 0, 0, 20); v.Position = UDim2.fromOffset(0, 13); v.BackgroundTransparency = 1
+        v.Font = Enum.Font.GothamBold; v.Text = "—"; v.TextColor3 = C.Text; v.TextSize = 12
+        v.TextXAlignment = Enum.TextXAlignment.Left; v.TextTruncate = Enum.TextTruncate.AtEnd
         return v
     end
 
@@ -2223,52 +2370,28 @@ do
     local statInvVal  = mkInfoCell(infoStrip, 0.70, 0.30, "INVENTORY")
 
     local gridHolder = Instance.new("Frame", pageSystem)
-    gridHolder.Size = UDim2.new(1, -2, 0, 108)
+    gridHolder.Size = UDim2.new(1, -2, 0, 112)
     gridHolder.BackgroundTransparency = 1
     gridHolder.LayoutOrder = 2
 
     local grid = Instance.new("UIGridLayout", gridHolder)
-    grid.CellSize = UDim2.new(0.25, -6, 0, 50)
+    grid.CellSize = UDim2.new(0.25, -6, 0, 52)
     grid.CellPadding = UDim2.fromOffset(8, 8)
     grid.SortOrder = Enum.SortOrder.LayoutOrder
 
     local function mkStatTile(label, accent, order)
         local tile = Instance.new("Frame", gridHolder)
-        tile.BackgroundColor3 = C.Card
-        tile.BorderSizePixel = 0
-        tile.LayoutOrder = order
-        addCorner(tile, 8)
-        addStroke(tile, C.Border, 1)
-
+        tile.BackgroundColor3 = C.Card; tile.BorderSizePixel = 0; tile.LayoutOrder = order
+        addCorner(tile, 8); addStroke(tile, C.Border, 1)
         local h = Instance.new("TextLabel", tile)
-        h.Size = UDim2.new(1, -12, 0, 12)
-        h.Position = UDim2.fromOffset(8, 6)
-        h.BackgroundTransparency = 1
-        h.Font = Enum.Font.Code
-        h.Text = label
-        h.TextColor3 = C.Muted
-        h.TextSize = 9
-        h.TextXAlignment = Enum.TextXAlignment.Left
-
+        h.Size = UDim2.new(1, -12, 0, 12); h.Position = UDim2.fromOffset(8, 5); h.BackgroundTransparency = 1
+        h.Font = Enum.Font.Code; h.Text = label; h.TextColor3 = C.Muted; h.TextSize = 9; h.TextXAlignment = Enum.TextXAlignment.Left
         local v = Instance.new("TextLabel", tile)
-        v.Size = UDim2.new(1, -12, 0, 20)
-        v.Position = UDim2.fromOffset(8, 19)
-        v.BackgroundTransparency = 1
-        v.Font = Enum.Font.GothamBold
-        v.Text = "0"
-        v.TextColor3 = accent
-        v.TextSize = 14
-        v.TextXAlignment = Enum.TextXAlignment.Left
-
+        v.Size = UDim2.new(1, -12, 0, 18); v.Position = UDim2.fromOffset(8, 18); v.BackgroundTransparency = 1
+        v.Font = Enum.Font.GothamBold; v.Text = "0"; v.TextColor3 = accent; v.TextSize = 14; v.TextXAlignment = Enum.TextXAlignment.Left
         local sub = Instance.new("TextLabel", tile)
-        sub.Size = UDim2.new(1, -12, 0, 10)
-        sub.Position = UDim2.fromOffset(8, 36)
-        sub.BackgroundTransparency = 1
-        sub.Font = Enum.Font.Gotham
-        sub.Text = ""
-        sub.TextColor3 = C.Muted
-        sub.TextSize = 8
-        sub.TextXAlignment = Enum.TextXAlignment.Left
+        sub.Size = UDim2.new(1, -12, 0, 11); sub.Position = UDim2.fromOffset(8, 37); sub.BackgroundTransparency = 1
+        sub.Font = Enum.Font.Gotham; sub.Text = ""; sub.TextColor3 = C.Muted; sub.TextSize = 8; sub.TextXAlignment = Enum.TextXAlignment.Left
         return v, sub
     end
 
@@ -2293,11 +2416,14 @@ do
         local invC = tostring(LocalPlayer:GetAttribute("InventoryCount") or 0)
         local invM = tostring(LocalPlayer:GetAttribute("InventoryMax") or 0)
         local lines = {
-            "=== MzD Hub v3.2 Rapport ===",
+            "=== MzD Hub v3.4 Rapport ===",
             "User: " .. tostring(LocalPlayer.Name) .. " | Duur: " .. fmtTime(os.time() - State.startTime),
             "Modus: " .. tostring(State.currentMode) .. " | BossActief: " .. tostring(isBossActive()),
             "Rebirths: " .. tostring(rCount) .. " (+" .. tostring(sessR) .. ") | BP: " .. fmtNum(bp) .. "/" .. reqStr,
             "Boek: " .. tostring(State.bestBook) .. " | Gekocht: " .. tostring(State.booksBought) .. " | 2x Claims: " .. tostring(State.x2Claims),
+            string.format("Wheel: %s | Spins: %d | Free: %d/%d | Timer: %s | Golden: %s | Sessie: %d",
+                State.wheelStatus, State.wheelSpins, State.wheelFreeHeld, State.wheelMaxFree,
+                fmtMmSs(State.wheelTimeLeft), tostring(State.wheelGoldenActive), State.wheelTotalSpins),
             "Base MAX: " .. tostring(State.maxedCount) .. "/" .. tostring(State.placedCount) .. " (Cap " .. tostring(State.maxLvl) .. ") | Upgrades: " .. tostring(State.upgrades),
             "TrainZone: " .. tostring(State.trainZoneStatus) .. " | Inventory: " .. invC .. "/" .. invM,
             "Blasts: " .. tostring(State.totalBlasts) .. " | Ringen: " .. tostring(State.ringsHit) .. " | Skips: " .. tostring(State.chaseSkips),
@@ -2312,7 +2438,6 @@ do
         end
     end)
 
-    -- Activeer eerste tab
     tabs["Training & Base"].BackgroundTransparency = 0
     tabs["Training & Base"].BackgroundColor3 = C.BtnTeal
     tabs["Training & Base"].TextColor3 = C.Cyan
@@ -2326,6 +2451,7 @@ do
         kpiBpVal = kpiBpVal, kpiBpBar = kpiBpBar,
         kpiBaseVal = kpiBaseVal, kpiBaseBar = kpiBaseBar,
         kpiBookVal = kpiBookVal, kpiBookSub = kpiBookSub,
+        wheelHdr = wheelHdr, wheelInfoLbl = wheelInfoLbl, wheelCardStroke = wheelCardStroke,
         slotsLbl = slotsLbl, bossInfoLbl = bossInfoLbl,
         pageTrain = pageTrain, pageBlast = pageBlast, pageSystem = pageSystem,
         statTimeVal = statTimeVal, statZoneVal = statZoneVal, statInvVal = statInvVal,
@@ -2337,7 +2463,7 @@ do
 end
 
 -- ==========================================
--- 10. LIVE UI REFRESH LOOP
+-- 11. LIVE UI REFRESH LOOP
 -- ==========================================
 task.spawn(function()
     local C = UI.C
@@ -2380,6 +2506,18 @@ task.spawn(function()
 
             if UI.pageTrain.Visible then
                 UI.slotsLbl.Text = State.slotLinesText
+                local gActive = State.wheelGoldenActive
+                UI.wheelHdr.Text = string.format("WHEEL STATUS  ·  %s  (Gedraaid: %d)", State.wheelStatus, State.wheelTotalSpins)
+                UI.wheelHdr.TextColor3 = gActive and C.Amber or C.Cyan
+                UI.wheelCardStroke.Color = gActive and C.Amber or C.Border
+                UI.wheelInfoLbl.Text = string.format(
+                    "Spins: %d  ·  Free: %d/%d  ·  Volgende: %s  ·  Golden: %s",
+                    State.wheelSpins,
+                    State.wheelFreeHeld,
+                    State.wheelMaxFree,
+                    fmtMmSs(State.wheelTimeLeft),
+                    gActive and "ACTIEF" or "Nee"
+                )
             elseif UI.pageBlast.Visible then
                 local bTxt = isBossActive() and "ACTIEF" or "Nee"
                 UI.bossInfoLbl.Text = string.format(
@@ -2387,7 +2525,7 @@ task.spawn(function()
                     bTxt,
                     countGroundBallsLeft(),
                     countAirBallsLeft(),
-                    (cfg.BossBallMagnet and isBossActive()) and "Rennen door ballen" or "Snelle Fast-TP"
+                    (cfg.BossBallMagnet and isBossActive()) and "Veld ballen pakken" or "Snelle Fast-TP"
                 )
             elseif UI.pageSystem.Visible then
                 local invC = tonumber(LocalPlayer:GetAttribute("InventoryCount")) or 0
