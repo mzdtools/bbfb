@@ -89,14 +89,18 @@ return function(ctx)
             return math.clamp(x, 0, math.max(0, vp.X - obj.AbsoluteSize.X)), math.clamp(y, 0, math.max(0, vp.Y - obj.AbsoluteSize.Y))
         end
         local function makeDraggable(handle, target, onClick)
-            local dragging, moved, ds, sp = false, false, nil, nil
+            local dragging, moved, ds, sp, activeInp = false, false, nil, nil, nil
             bind(handle.InputBegan, function(inp)
-                if inp.UserInputType == Enum.UserInputType.MouseButton1 or inp.UserInputType == Enum.UserInputType.Touch then
-                    dragging = true; moved = false; ds = inp.Position; sp = target.Position
+                if not dragging and (inp.UserInputType == Enum.UserInputType.MouseButton1 or inp.UserInputType == Enum.UserInputType.Touch) then
+                    dragging = true; moved = false; ds = inp.Position; sp = target.Position; activeInp = inp
                 end
             end)
             bind(UserInputService.InputChanged, function(inp)
-                if dragging and (inp.UserInputType == Enum.UserInputType.MouseMovement or inp.UserInputType == Enum.UserInputType.Touch) then
+                if not dragging then return end
+                if not target.Visible then dragging = false; activeInp = nil; return end
+                local isMove = (inp.UserInputType == Enum.UserInputType.MouseMovement and activeInp and activeInp.UserInputType == Enum.UserInputType.MouseButton1)
+                local isSameTouch = (inp.UserInputType == Enum.UserInputType.Touch and inp == activeInp)
+                if isMove or isSameTouch then
                     local d = inp.Position - ds
                     if not moved and d.Magnitude > TUNING.DragThresholdPx then moved = true end
                     if moved then
@@ -106,16 +110,19 @@ return function(ctx)
                 end
             end)
             bind(UserInputService.InputEnded, function(inp)
-                if dragging and (inp.UserInputType == Enum.UserInputType.MouseButton1 or inp.UserInputType == Enum.UserInputType.Touch) then
-                    dragging = false
-                    if not moved and onClick then onClick() end
+                if not dragging then return end
+                local isMouseEnd = (inp.UserInputType == Enum.UserInputType.MouseButton1 and activeInp and activeInp.UserInputType == Enum.UserInputType.MouseButton1)
+                local isSameTouch = (inp.UserInputType == Enum.UserInputType.Touch and inp == activeInp)
+                if isMouseEnd or isSameTouch then
+                    dragging = false; activeInp = nil
+                    if not moved and target.Visible and onClick then onClick() end
                 end
             end)
         end
 
         local vp = Workspace.CurrentCamera and Workspace.CurrentCamera.ViewportSize or Vector2.new(1280, 720)
         local main = Instance.new("Frame")
-        main.Name = "MainWindow"; main.Size = UDim2.fromOffset(520, 448)
+        main.Name = "MainWindow"; main.Size = UDim2.fromOffset(520, 448); main.Active = true
         main.Position = UDim2.fromOffset(math.max(0, math.floor((vp.X - 520) / 2)), math.max(0, math.floor((vp.Y - 448) / 2)))
         main.BackgroundColor3 = C.Bg; main.BorderSizePixel = 0; main.ClipsDescendants = true; main.Parent = sg
         addCorner(main, 14)
@@ -135,7 +142,7 @@ return function(ctx)
 
         mkLabel(topbar, "MzD Hub", UDim2.fromOffset(72, 46), UDim2.fromOffset(62, 0), Enum.Font.GothamBold, 14, C.Text)
 
-        local vpPill = Instance.new("Frame", topbar); vpPill.Size = UDim2.fromOffset(38, 18); vpPill.Position = UDim2.fromOffset(130, 14)
+        local vpPill = Instance.new("Frame", topbar); vpPill.Size = UDim2.fromOffset(38, 18); vpPill.Position = UDim2.fromOffset(136, 14)
         vpPill.BackgroundColor3 = C.Card; vpPill.BorderSizePixel = 0; addCorner(vpPill, 5); addStroke(vpPill, C.Border, 1)
         mkLabel(vpPill, "v3.7", UDim2.fromScale(1, 1), nil, Enum.Font.Code, 10, C.Cyan, Enum.TextXAlignment.Center)
 
@@ -155,7 +162,7 @@ return function(ctx)
         addCorner(closeBtn, 8)
         bind(closeBtn.MouseButton1Click, function() cleanupAll(true) end)
 
-        local miniTile = Instance.new("Frame"); miniTile.Name = "MzD_MiniSquare"; miniTile.Size = UDim2.fromOffset(58, 58)
+        local miniTile = Instance.new("Frame"); miniTile.Name = "MzD_MiniSquare"; miniTile.Size = UDim2.fromOffset(58, 58); miniTile.Active = true
         miniTile.Position = UDim2.fromOffset(24, 180); miniTile.BackgroundColor3 = C.Panel; miniTile.BorderSizePixel = 0; miniTile.Visible = false; miniTile.Parent = sg
         addCorner(miniTile, 14)
         local miniStroke = addStroke(miniTile, C.Cyan, 1.8, 0.1)
@@ -250,20 +257,38 @@ return function(ctx)
             local b = Instance.new("TextButton", pg); b.Size = UDim2.new(1, -2, 0, 31); b.BackgroundColor3 = col
             b.Font = Enum.Font.GothamBold; b.Text = txt; b.TextColor3 = C.Text; b.TextSize = 12; b.BorderSizePixel = 0; b.LayoutOrder = ord
             addCorner(b, 8); addStroke(b, C.Cyan, 1, 0.45)
-            bind(b.MouseButton1Click, function() cb(b) end)
+            bind(b.MouseButton1Click, function() safeCall("UI.Btn." .. txt, cb, b) end)
             return b
         end
 
         -- TAB 1: TRAIN & BASE
         local pageTrain = createTab("Train & Base", 0.00, 0.25)
-        mkToggle(pageTrain, "Book Training (Equip + Buy + 2x)", "Pakt beste boek, koopt betere & claimt 2x bonus", "AutoBookTrain", 1, function(on) if on and not isBlastFarmingActive() then equipBestBookNow() end end)
+        mkToggle(pageTrain, "Book Training (Equip + Buy + 2x)", "Pakt beste boek, koopt betere & claimt 2x bonus", "AutoBookTrain", 1, function(on)
+            if on and not isBlastFarmingActive() and not State.blastInFlight and not State.bossRunActive then
+                equipBestBookNow()
+            end
+        end)
         mkToggle(pageTrain, "Auto Rebirth", "Rebirth zodra BrainPower het doel bereikt", "AutoRebirth", 2)
         mkToggle(pageTrain, "Auto Max Base Brainrots", "Upgradet naar max en gaat zelf uit als alles MAX is", "AutoUpgradeBrainrots", 3)
         mkToggle(pageTrain, "Auto Claim Playtime & Daily", "Claimt spins, Divine, Secret Totem & Eternal automatisch", "AutoClaimRewards", 4)
+
+        local collectingBtn, collectBtnSeq = false, 0
         mkBtn(pageTrain, "Collect All Cash Nu", C.BtnTeal, 5, function(b)
+            if collectingBtn then return end
+            collectingBtn = true
+            collectBtnSeq += 1
+            local mySeq = collectBtnSeq
+            b.Text = "Innen..."
             local n = collectAllBaseCashNow()
-            b.Text = "Geïnd (" .. tostring(n) .. " slots)!"
-            task.delay(1.2, function() if b and b.Parent then b.Text = "Collect All Cash Nu" end end)
+            collectingBtn = false
+            if b and b.Parent then
+                b.Text = "Geïnd (" .. tostring(n) .. " slots)!"
+            end
+            task.delay(1.2, function()
+                if b and b.Parent and mySeq == collectBtnSeq then
+                    b.Text = "Collect All Cash Nu"
+                end
+            end)
         end)
 
         local slotsCard = mkCard(pageTrain, 20, 6)
@@ -273,26 +298,32 @@ return function(ctx)
         mkLabel(slotsCard, "BASE BRAINROTS", UDim2.new(1, 0, 0, 14), nil, Enum.Font.Code, 10, C.Cyan)
         local slotsLbl = mkLabel(slotsCard, "Base laden...", UDim2.new(1, 0, 0, 0), nil, Enum.Font.Code, 10, C.Text, Enum.TextXAlignment.Left, Enum.TextYAlignment.Top)
         slotsLbl.AutomaticSize = Enum.AutomaticSize.Y
+        slotsLbl.TextWrapped = true
 
         -- TAB 2: EVENTS
         local pageEvents = createTab("Events", 0.25, 0.25)
         local evCard, eventCardStroke = mkCard(pageEvents, 86, 1)
         local eventHdr = mkLabel(evCard, "EVENT PRIORITEIT  ·  Laden...", UDim2.new(1, -20, 0, 14), UDim2.fromOffset(10, 7), Enum.Font.Code, 10, C.Cyan)
+        eventHdr.TextTruncate = Enum.TextTruncate.AtEnd
         local eventInfoLbl = mkLabel(evCard, "Laden...", UDim2.new(1, -20, 0, 56), UDim2.fromOffset(10, 23), Enum.Font.GothamMedium, 10.5, C.Text, Enum.TextXAlignment.Left, Enum.TextYAlignment.Top)
+        eventInfoLbl.TextTruncate = Enum.TextTruncate.AtEnd
 
         mkToggle(pageEvents, "1. Auto Farm Boss Event", "Pauzeert Book Train -> Boss blast & ballen -> Hervat", "AutoBossEvent", 2, function(on) if on then local r = getActiveEventReason(); if r then engageEventMode(r) end end end)
         mkToggle(pageEvents, "2. Auto Farm Lucky Oni Event", "Stopt Book Train -> Vangt fruit in vlucht (10 = 1 Roll)", "AutoOniEvent", 3, function(on) if on then local r = getActiveEventReason(); if r then engageEventMode(r) end end end)
         mkToggle(pageEvents, "Auto Roll Lucky Oni (Optioneel)", "Roept Oni.Roll aan zodra Rolls > 0 (args ongecheckt)", "AutoOniRoll", 4)
-        mkToggle(pageEvents, "3. Auto Blast Modifier Events (7x+)", "Lava 8x · Electric 7.5x · Hacker 7x · Taco 7x", "AutoModifierEvents", 5)
+        mkToggle(pageEvents, "3. Auto Blast Modifier Events (" .. tostring(tonumber(cfg.ModifierMinMult) or 7) .. "x+)", "Lava 8x · Electric 7.5x · Hacker 7x · Taco 7x", "AutoModifierEvents", 5)
         mkToggle(pageEvents, "4. Auto Candy Storm Event", "Vangt snoep tijdens vlucht zodra CandyStorm actief is", "AutoCandyStorm", 6)
         mkToggle(pageEvents, "Terug naar base/trainingsplek na Event", "Zet je na afloop terug op je vorige plek (fallback: base)", "ReturnAfterEvent", 7)
         mkToggle(pageEvents, "Auto Wheel Spin (Fast)", "Remote (3x bij Golden Wheel, geen TP)", "AutoWheel", 8)
         mkToggle(pageEvents, "Save voor Golden Wheel", "Spaart tot WheelGolden; draait 1 bij 10/10 cap", "WheelSaveForGolden", 9)
         mkToggle(pageEvents, "Auto TP Bonus TrainingZone (X2–X5)", "Pakt PowerEvent zones (pauzeert bij top-events)", "AutoTrainZoneTP", 10)
+        mkToggle(pageEvents, "Terug na Bonus TrainingZone", "Zet je terug op je vorige plek zodra zone wegvalt", "ReturnAfterTrainZone", 11)
 
-        local wheelCard, wheelCardStroke = mkCard(pageEvents, 48, 11)
+        local wheelCard, wheelCardStroke = mkCard(pageEvents, 48, 12)
         local wheelHdr = mkLabel(wheelCard, "WHEEL STATUS", UDim2.new(1, -20, 0, 14), UDim2.fromOffset(10, 6), Enum.Font.Code, 10, C.Cyan)
+        wheelHdr.TextTruncate = Enum.TextTruncate.AtEnd
         local wheelInfoLbl = mkLabel(wheelCard, "—", UDim2.new(1, -20, 0, 18), UDim2.fromOffset(10, 22), Enum.Font.GothamMedium, 11, C.Text)
+        wheelInfoLbl.TextTruncate = Enum.TextTruncate.AtEnd
 
         -- TAB 3: BLAST & BOSS
         local pageBlast = createTab("Blast & Boss", 0.50, 0.25)
@@ -301,11 +332,13 @@ return function(ctx)
         mkToggle(pageBlast, "Boss Ball Run & Luchtballen", "Rent langs alle grondballen (10-stud radius!)", "BossBallMagnet", 3)
         mkToggle(pageBlast, "Speed & Magnet Step Assist", "Veilige 22-stud stappen + forward boost vóór wave", "BossStepAssist", 4)
         mkToggle(pageBlast, "Ontwijk Boss Blokken & Jump", "Raycast ontwijkt LavaProp-muren + springt over golven", "BossAvoidWalls", 5)
-        mkToggle(pageBlast, "Skip Drop & Chase Cutscenes", "Slaat dozen/totem popups & boss-intro direct over", "SkipAllCutscenes", 6)
+        mkToggle(pageBlast, "Dichtstbijzijnde Lucht-target Eerst", "Aan = dichtstbijzijnde · Uit = strikt (Oni > Boss > Ring)", "AirTargetClosestFirst", 6)
+        mkToggle(pageBlast, "Skip Drop & Chase Cutscenes", "Slaat dozen/totem popups & boss-intro direct over", "SkipAllCutscenes", 7)
 
-        local bCard = mkCard(pageBlast, 56, 7)
+        local bCard = mkCard(pageBlast, 56, 8)
         mkLabel(bCard, "LIVE BOSS & ONI VLIEG STATUS", UDim2.new(1, -20, 0, 14), UDim2.fromOffset(10, 7), Enum.Font.Code, 10, C.Cyan)
         local bossInfoLbl = mkLabel(bCard, "—", UDim2.new(1, -20, 0, 26), UDim2.fromOffset(10, 24), Enum.Font.GothamMedium, 11, C.Text)
+        bossInfoLbl.TextTruncate = Enum.TextTruncate.AtEnd
 
         -- TAB 4: STATS & DEBUG
         local pageSystem = createTab("Stats & Debug", 0.75, 0.25)
@@ -342,6 +375,15 @@ return function(ctx)
         mkToggle(pageSystem, "Low-GFX (Game Native)", "Zet de ingebouwde LowGraphics aan én weer uit", "LowGFX", 4, function(on) applyLowGFX(on) end)
         mkToggle(pageSystem, "Anti-AFK (Stil)", "Voorkomt 20-minuten idle kick", "AntiAFK", 5)
 
+        local copyBtnSeq = 0
+        local function formatActiveMod(now, includeTimer)
+            local modActive = modTracker.name ~= nil and (modTracker.endsAt == 0 or modTracker.endsAt > now)
+            if not modActive then return "Geen" end
+            local base = modTracker.name .. (modTracker.mult > 0 and (" " .. modTracker.mult .. "x") or "")
+            if not includeTimer then return base end
+            return base .. " (" .. (modTracker.endsAt == 0 and "ACTIEF" or fmtMmSs(modTracker.endsAt - now)) .. ")"
+        end
+
         local copyBtn = mkBtn(pageSystem, "Copy Debug Rapport", C.BtnTeal, 6, function(b)
             local _, rC, bp, req = canRebirthNow()
             local now = getServerNow()
@@ -349,12 +391,12 @@ return function(ctx)
             local bMax = tonumber(ReplicatedStorage:GetAttribute("BossMaxHP")) or 0
             local lines = {
                 "=== MzD Hub v3.7 Rapport ===",
-                string.format("User: %s | Duur: %s | Modus: %s", LocalPlayer.Name, fmtTime(os.time() - State.startTime), State.currentMode),
-                string.format("Rebirths: %d (+%d) | BP: %s/%s", rC, math.max(0, rC - State.startRebirths), fmtNum(bp), req == -1 and "MAX" or fmtNum(req)),
-                string.format("Events -> Boss:%s(%d) | Oni:%s(%d) | Candy:%s | Disco:%s | Bald:%s | Mod:%s",
+                string.format("User: %s | Duur: %s | Modus: %s | HomeCF: %s", LocalPlayer.Name, fmtTime(os.time() - State.startTime), State.currentMode, State.homeCF and "OK" or "nil"),
+                string.format("Rebirths: %d (+%d) | BP: %s/%s", rC, math.max(0, rC - State.startRebirths), fmtNum(bp), req == -1 and "MAX" or (req > 0 and fmtNum(req) or "?")),
+                string.format("Events -> Boss:%s(%d) | Oni:%s(%d) | Candy:%s | Disco:%s | Bald:%s | Mod:%s(%d)",
                     tostring(isBossActive()), State.bossEventsJoined, tostring(isLuckyOniActive()), State.oniEventsJoined,
                     fmtMmSs(getAttrRemaining("CandyStormEnds", now)), fmtMmSs(getAttrRemaining("DiscoEnds", now)), fmtMmSs(getAttrRemaining("BaldEnds", now)),
-                    tostring(modTracker.name or "Geen") .. (modTracker.mult > 0 and (" " .. modTracker.mult .. "x") or "")),
+                    formatActiveMod(now, true), State.modEventsJoined),
                 string.format("Oni -> Rolls: %d/25 | Progress: %d/10 | FruitHit: %d",
                     tonumber(LocalPlayer:GetAttribute("LuckyOniRolls")) or 0, tonumber(LocalPlayer:GetAttribute("LuckyOniProgress")) or 0, State.oniFruitsHit),
                 string.format("Wheel: %s | Spins:%d | Free:%d/%d | Timer:%s | Golden:%s | Sessie:%d",
@@ -366,15 +408,19 @@ return function(ctx)
                 "--- Diagnostics ---", formatDiagnostics(20),
                 "--- Slots ---", State.slotLinesText,
             }
+            copyBtnSeq += 1
+            local mySeq = copyBtnSeq
             if clip then
                 safeCall("UI.CopyReport", clip, table.concat(lines, "\n"))
                 b.Text = "Rapport gekopieerd!"
-                task.delay(1.2, function()
-                    if b and b.Parent then
-                        b.Text = Diagnostics.errorCount > 0 and ("Copy Debug Rapport (" .. Diagnostics.errorCount .. " err)") or "Copy Debug Rapport"
-                    end
-                end)
+            else
+                b.Text = "Geen clipboard beschikbaar"
             end
+            task.delay(1.2, function()
+                if b and b.Parent and mySeq == copyBtnSeq then
+                    b.Text = Diagnostics.errorCount > 0 and ("Copy Debug Rapport (" .. Diagnostics.errorCount .. " err)") or "Copy Debug Rapport"
+                end
+            end)
         end)
 
         tabs["Train & Base"].BackgroundTransparency = 0
@@ -390,7 +436,8 @@ return function(ctx)
             pageTrain = pageTrain, pageEvents = pageEvents, pageBlast = pageBlast, pageSystem = pageSystem,
             statTimeVal = statTimeVal, statZoneVal = statZoneVal, statInvVal = statInvVal,
             stBlasts = stBlasts, stRings = stRings, stBoss = stBoss, stBossSub = stBossSub, stOni = stOni, stOniSub = stOniSub,
-            stX2 = stX2, stBooks = stBooks, stRewards = stRewards, stSkips = stSkips, copyBtn = copyBtn, C = C,
+            stX2 = stX2, stBooks = stBooks, stRewards = stRewards, stSkips = stSkips, copyBtn = copyBtn,
+            formatActiveMod = formatActiveMod, C = C,
         }
     end
 
@@ -459,15 +506,15 @@ return function(ctx)
                     local dRem = getAttrRemaining("DiscoEnds", now)
                     local bdRem = getAttrRemaining("BaldEnds", now)
                     local cRem = getAttrRemaining("CandyStormEnds", now)
-                    local modRem = (modTracker.endsAt > now) and (modTracker.endsAt - now) or 0
                     local oRolls = tonumber(LocalPlayer:GetAttribute("LuckyOniRolls")) or 0
                     local oProg = tonumber(LocalPlayer:GetAttribute("LuckyOniProgress")) or 0
                     local boostTxt = (bdRem > 0 and ("BALD 3x (" .. fmtMmSs(bdRem) .. ")")) or (dRem > 0 and ("DISCO 3x (" .. fmtMmSs(dRem) .. ")")) or "Geen"
-                    local modTxt = (modTracker.name and modRem > 0) and (modTracker.name .. " " .. modTracker.mult .. "x (" .. fmtMmSs(modRem) .. ")") or "Geen"
+                    local modTxt = UI.formatActiveMod(now, true)
+                    local standbyStatus = cfg.AutoBlast and "Auto Blast actief" or (cfg.AutoBookTrain and "Book Train actief" or "Training uit")
 
                     setColor(UI.eventCardStroke, "Color", evNow and C.Amber or (gAct and C.Mint or C.Border))
                     setColor(UI.eventHdr, "TextColor3", evNow and C.Amber or C.Cyan)
-                    setTxt(UI.eventHdr, evNow and ("ACTIEF: " .. evNow .. " (BOOK GEPAUZEERD)") or "EVENT PRIORITEIT  ·  Stand-by (Book Train actief)")
+                    setTxt(UI.eventHdr, evNow and ("ACTIEF: " .. evNow .. (cfg.AutoBookTrain and " (BOOK GEPAUZEERD)" or "")) or ("EVENT PRIORITEIT  ·  Stand-by (" .. standbyStatus .. ")"))
                     setTxt(UI.eventInfoLbl, string.format(
                         "1. Boss: %s  ·  2. Oni: %s (R:%d/25 P:%d/10)\n3. Mod: %s  ·  Candy: %s\nBoosts: %s  ·  Zone: %s",
                         bAct and "ACTIEF" or "Nee", oAct and "ACTIEF" or "Nee", oRolls, oProg,
@@ -504,7 +551,7 @@ return function(ctx)
                     setTxt(UI.stOni, tostring(State.oniFruitsHit)); setTxt(UI.stOniSub, string.format("Rolls: %d/25", tonumber(LocalPlayer:GetAttribute("LuckyOniRolls")) or 0))
                     setTxt(UI.stX2, tostring(State.x2Claims)); setTxt(UI.stBooks, tostring(State.booksBought))
                     setTxt(UI.stRewards, tostring(State.rewardsClaimed)); setTxt(UI.stSkips, tostring(State.chaseSkips))
-                    if Diagnostics.errorCount ~= lastErrCount and UI.copyBtn.Text ~= "Rapport gekopieerd!" then
+                    if Diagnostics.errorCount ~= lastErrCount and UI.copyBtn.Text ~= "Rapport gekopieerd!" and UI.copyBtn.Text ~= "Geen clipboard beschikbaar" then
                         lastErrCount = Diagnostics.errorCount
                         setTxt(UI.copyBtn, lastErrCount > 0 and ("Copy Debug Rapport (" .. lastErrCount .. " err)") or "Copy Debug Rapport")
                     end
