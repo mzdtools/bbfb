@@ -1,6 +1,6 @@
 -- =====================================================================
---  MzD Hub v3.4 | Crystal-Obsidian Edition (Blok 1/2)
---  Boss Field Ball Sweep + Safe Step Assist + Smart Golden Wheel
+--  MzD Hub v3.5 | Crystal-Obsidian Edition (Blok 1/2)
+--  Boss Wall Avoid + Auto-Jump + Speed Assist + Smart Golden Wheel
 -- =====================================================================
 if not game:IsLoaded() then
     game.Loaded:Wait()
@@ -16,6 +16,7 @@ local RunService = game:GetService("RunService")
 local GuiService = game:GetService("GuiService")
 local CoreGui = game:GetService("CoreGui")
 local Workspace = game:GetService("Workspace")
+local Lighting = game:GetService("Lighting")
 
 local LocalPlayer = Players.LocalPlayer
 while not LocalPlayer do
@@ -28,7 +29,7 @@ if getgenv then
     for _, cleanupKey in ipairs({
         "MzDHub_Cleanup", "MzD_RingTest_Cleanup", "MzD_BossBall_Cleanup",
         "MzD_Upgrade_Cleanup", "MzD_TrainZone_Cleanup", "MzD_BallSpy_Cleanup",
-        "MzD_Wheel_Cleanup",
+        "MzD_Wheel_Cleanup", "MzD_OniSpy_Cleanup",
     }) do
         if type(getgenv()[cleanupKey]) == "function" then
             pcall(getgenv()[cleanupKey], false)
@@ -59,28 +60,34 @@ local defaultCfg = {
     AutoSellWhenFull = true,
     BossBallMagnet = true,
     BossStepAssist = true,
+    BossAvoidWalls = true,
     SkipAllCutscenes = true,
 
     Disable3D = false,
+    LowGFX = false,
     AntiAFK = true,
     UseWatchdog = true,
     BlastAccuracy = 1,
 }
 
 local TUNING = {
-    -- Boss Ball Sweep & Magnet (veilig onder de 60-stud anti-TP)
-    BossBallDetectRange = 48,
-    BossBallMaxStep = 20,
-    BossBallStepInterval = 0.06,
-    BossBallTouchRadius = 4.5,
-    BossBallVisitedCooldown = 1.8,
+    -- Boss Ball Sweep, Wall-Avoid & Pacing (afgestemd op BossEventConfig)
+    BossBallDetectRange = 54,
+    BossBallMaxStep = 22,
+    BossBallStepInterval = 0.08,
+    BossBallTouchRadius = 8.5,      -- RunCollect.Radius = 10
+    BossBallVisitedCooldown = 1.6,
     BossBallBackTolerance = 3.0,
-    BossBallMaxHeightDiff = 18,
+    BossBallMaxHeightDiff = 22,     -- RunCollect.Height = 12 + Lift = 5
     BossRunTimeout = 16,
-    BossRunCooldown = 2.0,
+    BossRunCooldown = 1.8,
     BossRunTick = 0.08,
-    BossStuckJumpSec = 0.4,
-    BossStuckAbortSec = 2.2,
+    BossMoveToRefresh = 0.25,
+    BossNudgeStep = 5.5,            -- veilige extra snelheid bij vrij pad
+    BossNudgeInterval = 0.12,
+    BossWallRayDist = 18,           -- WallWidth=22, WallDepth=3
+    BossStuckJumpSec = 0.22,
+    BossStuckAbortSec = 2.0,
 
     -- Auto Blast & Cutscene
     RevealSkipDelay = 0.15,
@@ -96,7 +103,7 @@ local TUNING = {
     -- Watchdog / Anti-AFK / UI
     WatchdogInterval = 20,
     AntiAfkInterval = 110,
-    UiRefreshInterval = 0.5,
+    UiRefreshInterval = 0.75,
     DragThresholdPx = 6,
 }
 
@@ -104,7 +111,7 @@ if getgenv then
     if type(getgenv().MzD) ~= "table" then
         getgenv().MzD = {}
     end
-    getgenv().MzD_Version = 11
+    getgenv().MzD_Version = 12
     for k, v in pairs(defaultCfg) do
         if getgenv().MzD[k] == nil then
             getgenv().MzD[k] = v
@@ -129,6 +136,7 @@ local State = {
     bossGroundHits = 0,
     bossAirHits = 0,
     bossRuns = 0,
+    bossWallDodges = 0,
     blastInFlight = false,
     bossRunActive = false,
     needsZoneReset = false,
@@ -152,7 +160,7 @@ local State = {
     wheelStatus = "Laden...",
 }
 
-local conns, restoreGameConns, uiSyncCallbacks = {}, {}, {}
+local conns, restoreGameConns, ownerConns, uiSyncCallbacks = {}, {}, {}, {}
 local function bind(sig, fn)
     if not sig then return nil end
     local c = sig:Connect(function(...)
@@ -171,6 +179,30 @@ writeWatchdog(os.time())
 
 if cfg.Disable3D then
     pcall(function() RunService:Set3dRenderingEnabled(false) end)
+end
+
+local function applyLowGFX(enable)
+    if not enable then return end
+    pcall(function()
+        Lighting.GlobalShadows = false
+        Lighting.FogEnd = 9e9
+    end)
+    pcall(function()
+        settings().Rendering.QualityLevel = Enum.QualityLevel.Level01
+    end)
+    pcall(function()
+        for _, d in ipairs(Workspace:GetDescendants()) do
+            if d:IsA("ParticleEmitter") or d:IsA("Trail") or d:IsA("Beam")
+                or d:IsA("Fire") or d:IsA("Smoke") or d:IsA("Sparkles") then
+                d.Enabled = false
+            elseif d:IsA("BasePart") then
+                d.CastShadow = false
+            end
+        end
+    end)
+end
+if cfg.LowGFX then
+    task.defer(function() applyLowGFX(true) end)
 end
 
 -- ==========================================
@@ -493,13 +525,14 @@ do
 
     bind(LocalPlayer.CharacterAdded, function()
         State.lastSyncedBook = nil
-        if cfg.AutoBookTrain then task.delay(0.4, equipBestBookNow) end
+        if cfg.AutoBookTrain and not cfg.AutoBlast then task.delay(0.4, equipBestBookNow) end
     end)
 
     task.spawn(function()
         while State.alive do
             if cfg.AutoBookTrain then
-                if not State.blastInFlight and not State.bossRunActive then
+                -- Fix v3.5: niet equippen tijdens AutoBlast (stopt tool-gevecht in BlastZone)
+                if not cfg.AutoBlast and not State.blastInFlight and not State.bossRunActive then
                     equipBestBookNow()
                     tryAutoBuyBestBook()
                 end
@@ -632,10 +665,14 @@ do
                             local _, yaw, _ = hrp.CFrame:ToOrientation()
                             hrp.AssemblyLinearVelocity = Vector3.zero
                             hrp.CFrame = CFrame.new(cachedTrainSafePos) * CFrame.Angles(0, yaw, 0)
-                        end
-                        if firetouchinterest then
-                            for _, tp in ipairs(cachedZoneTouchParts) do
-                                if tp and tp.Parent then pcall(firetouchinterest, hrp, tp, 0) end
+                            -- Fix v3.5: firetouchinterest alleen bij echt binnenkomen (0 + 1)
+                            if firetouchinterest then
+                                for _, tp in ipairs(cachedZoneTouchParts) do
+                                    if tp and tp.Parent then
+                                        pcall(firetouchinterest, hrp, tp, 0)
+                                        pcall(firetouchinterest, hrp, tp, 1)
+                                    end
+                                end
                             end
                         end
                         State.trainZoneStatus = zone.Name
@@ -681,22 +718,21 @@ local function canRebirthNow()
 end
 
 local function triggerRebirthNow()
-    for _, rem in ipairs({ Rem.DoRebirth, Rem.EconomyRebirth }) do
-        if rem then
-            pcall(function()
-                if rem:IsA("RemoteEvent") then rem:FireServer()
-                elseif rem:IsA("RemoteFunction") then rem:InvokeServer() end
-            end)
-        end
+    local rem = Rem.DoRebirth or Rem.EconomyRebirth
+    if rem then
+        pcall(function()
+            if rem:IsA("RemoteEvent") then rem:FireServer()
+            elseif rem:IsA("RemoteFunction") then rem:InvokeServer() end
+        end)
     end
     State.lastSyncedBook = nil
-    if cfg.AutoBookTrain then task.delay(0.45, equipBestBookNow) end
+    if cfg.AutoBookTrain and not cfg.AutoBlast then task.delay(0.45, equipBestBookNow) end
 end
 
 if Rem.RebirthDone then
     bind(Rem.RebirthDone.OnClientEvent, function()
         State.lastSyncedBook = nil
-        if cfg.AutoBookTrain then task.delay(0.4, equipBestBookNow) end
+        if cfg.AutoBookTrain and not cfg.AutoBlast then task.delay(0.4, equipBestBookNow) end
     end)
 end
 
@@ -712,7 +748,7 @@ task.spawn(function()
 end)
 
 -- ==========================================
--- 4. BASE BRAINROTS AUTO-MAX
+-- 4. BASE BRAINROTS AUTO-MAX (v3.5 connection-leak fix!)
 -- ==========================================
 local collectAllBaseCashNow
 do
@@ -723,36 +759,45 @@ do
     local function registerSlotModel(model)
         if not (model and model:IsA("Model")) then return end
         local slotKey = model:GetAttribute("SlotKey")
-        if slotKey and model:GetAttribute("OwnerUserId") == LocalPlayer.UserId then
+        if not slotKey then return end
+        if model:GetAttribute("OwnerUserId") == LocalPlayer.UserId then
             ownedSlotsByKey[slotKey] = model
-        elseif slotKey and ownedSlotsByKey[slotKey] == model then
+        elseif ownedSlotsByKey[slotKey] == model then
             ownedSlotsByKey[slotKey] = nil
+        end
+    end
+
+    local function watchSlotModel(d)
+        if not (d and d:IsA("Model") and d:GetAttribute("SlotKey")) then return end
+        registerSlotModel(d)
+        if not ownerConns[d] then
+            ownerConns[d] = d:GetAttributeChangedSignal("OwnerUserId"):Connect(function()
+                if State.alive then registerSlotModel(d) end
+            end)
         end
     end
 
     if activeBasesFolder then
         for _, d in ipairs(activeBasesFolder:GetDescendants()) do
             if d:IsA("Model") and d:GetAttribute("SlotKey") then
-                registerSlotModel(d)
-                bind(d:GetAttributeChangedSignal("OwnerUserId"), function()
-                    registerSlotModel(d)
-                end)
+                watchSlotModel(d)
             end
         end
         bind(activeBasesFolder.DescendantAdded, function(d)
             if d:IsA("Model") then
                 task.defer(function()
-                    if State.alive and d.Parent then
-                        registerSlotModel(d)
-                        bind(d:GetAttributeChangedSignal("OwnerUserId"), function()
-                            registerSlotModel(d)
-                        end)
+                    if State.alive and d.Parent and d:GetAttribute("SlotKey") then
+                        watchSlotModel(d)
                     end
                 end)
             end
         end)
         bind(activeBasesFolder.DescendantRemoving, function(d)
             if d:IsA("Model") then
+                if ownerConns[d] then
+                    pcall(function() ownerConns[d]:Disconnect() end)
+                    ownerConns[d] = nil
+                end
                 local slotKey = d:GetAttribute("SlotKey")
                 if slotKey and ownedSlotsByKey[slotKey] == d then ownedSlotsByKey[slotKey] = nil end
             end
@@ -861,7 +906,7 @@ do
                 if cash >= cheapestCost then
                     pcall(function() Rem.UpgradeBrainrot:FireServer(cheapestItem) end)
                     State.upgrades = State.upgrades + 1
-                    task.wait(0.22)
+                    task.wait(0.25)
                 else
                     task.wait(1.0)
                 end
@@ -873,7 +918,7 @@ do
 end
 
 -- ==========================================
--- 5. SERVER-SYNCED BOSS BALLS (GROND + LUCHT)
+-- 5. SERVER-SYNCED BOSS BALLS + WALL RAYCAST HELPER
 -- ==========================================
 local bossGround = {
     runId = nil,
@@ -904,6 +949,59 @@ local function stopBossGround()
     table.clear(bossGround.balls)
     bossGround.runId = nil
     bossGround.active = false
+end
+
+local function isBlockingWallHit(hit)
+    if not (hit and hit.Instance) then return false end
+    local inst = hit.Instance
+    local ln = string.lower(inst.Name)
+    if string.find(ln, "bossprop", 1, true) or string.find(ln, "pickup", 1, true) then
+        return false
+    end
+    if string.find(ln, "lava", 1, true) or string.find(ln, "wall", 1, true) then
+        return true
+    end
+    return inst.CanCollide and hit.Normal.Y < 0.55
+end
+
+local function rayCheckWall(origin, flatDir, dist, char)
+    local params = RaycastParams.new()
+    params.FilterType = Enum.RaycastFilterType.Exclude
+    params.FilterDescendantsInstances = char and { char } or {}
+    local hit = Workspace:Raycast(origin + Vector3.new(0, 1.5, 0), flatDir * dist, params)
+    if isBlockingWallHit(hit) then return hit end
+    local lowHit = Workspace:Raycast(origin - Vector3.new(0, 1.0, 0), flatDir * (dist * 0.8), params)
+    if isBlockingWallHit(lowHit) then return lowHit end
+    return nil
+end
+
+local function findAvoidDir(origin, desiredFlatDir, dist, char)
+    local hit = rayCheckWall(origin, desiredFlatDir, dist, char)
+    if not hit then return desiredFlatDir, false, false end
+
+    local bestDir, bestScore = nil, -math.huge
+    for _, deg in ipairs({ 35, -35, 60, -60, 85, -85 }) do
+        local rad = math.rad(deg)
+        local cs, sn = math.cos(rad), math.sin(rad)
+        local cand = Vector3.new(
+            desiredFlatDir.X * cs - desiredFlatDir.Z * sn,
+            0,
+            desiredFlatDir.X * sn + desiredFlatDir.Z * cs
+        ).Unit
+        if not rayCheckWall(origin, cand, dist + 2, char) then
+            local sc = cand:Dot(desiredFlatDir)
+            if sc > bestScore then
+                bestScore = sc
+                bestDir = cand
+            end
+        end
+    end
+
+    if bestDir then
+        return bestDir, true, false
+    end
+    -- Beide kanten geblokkeerd -> springen!
+    return desiredFlatDir, true, true
 end
 
 local function stepBossGroundMagnet()
@@ -952,10 +1050,15 @@ local function stepBossGroundMagnet()
         local dist = flat.Magnitude
         if dist > 0.5 then
             local stepLen = math.min(TUNING.BossBallMaxStep, dist)
+            local stepDir = flat.Unit
+            -- v3.5 fix: stap niet blind een LavaProp/muur in!
+            if cfg.BossAvoidWalls and rayCheckWall(myPos, stepDir, stepLen + 2, char) then
+                return
+            end
             local targetPos = Vector3.new(
-                myPos.X + flat.Unit.X * stepLen,
+                myPos.X + stepDir.X * stepLen,
                 myPos.Y,
-                myPos.Z + flat.Unit.Z * stepLen
+                myPos.Z + stepDir.Z * stepLen
             )
             hrp.CFrame = CFrame.new(targetPos) * hrp.CFrame.Rotation
             if (dist - stepLen) <= TUNING.BossBallTouchRadius then
@@ -1026,7 +1129,7 @@ bind(ReplicatedStorage:GetAttributeChangedSignal("BossActive"), function()
 end)
 
 -- ==========================================
--- 6. AUTO BLAST + BOSS FIELD BALL SWEEP (v3.4 FIX)
+-- 6. AUTO BLAST + BOSS FIELD BALL SWEEP & WALL AVOID (v3.5)
 -- ==========================================
 local ringSteer = {
     rings = {},
@@ -1227,7 +1330,6 @@ local function ensureInBlastZone()
     return LocalPlayer:GetAttribute("InBlastZone") == true
 end
 
--- v3.4 fix: pakt de dichtstbijzijnde ongeraakte grondbal op het hele veld
 local function pickNextGroundBall(myPos)
     local now = os.clock()
     local bestBall, bestDist = nil, math.huge
@@ -1253,6 +1355,9 @@ local lastBossRunTick = 0
 local function runBackCollectingBossBalls()
     local startT = os.clock()
     local lastProgressT = startT
+    local lastMoveToT = 0
+    local lastNudgeT = 0
+    local lastTargetPos = nil
     local lastPos = nil
 
     State.bossRunActive = true
@@ -1274,22 +1379,63 @@ local function runBackCollectingBossBalls()
 
         local myPos = hrp.Position
         local targetBall = pickNextGroundBall(myPos)
-        if not targetBall then
-            break
-        end
+        if not targetBall then break end
 
         local flatToBall = Vector3.new(targetBall.pos.X - myPos.X, 0, targetBall.pos.Z - myPos.Z)
-        if flatToBall.Magnitude > 0.01 then
-            bossGround.preferredDir = flatToBall.Unit
+        local dist = flatToBall.Magnitude
+        if dist <= 0.5 then
+            targetBall.visitedAt = os.clock()
+            continue
         end
 
-        hum:MoveTo(Vector3.new(targetBall.pos.X, myPos.Y, targetBall.pos.Z))
+        local desiredDir = flatToBall.Unit
+        local moveDir, dodged, needJump = desiredDir, false, false
+        if cfg.BossAvoidWalls then
+            moveDir, dodged, needJump = findAvoidDir(myPos, desiredDir, TUNING.BossWallRayDist, char)
+            if dodged then
+                State.bossWallDodges = State.bossWallDodges + 1
+            end
+            if needJump then
+                hum.Jump = true
+            end
+        end
+
+        bossGround.preferredDir = moveDir
+        local now = os.clock()
+        local moveDest = dodged
+            and Vector3.new(myPos.X + moveDir.X * 18, myPos.Y, myPos.Z + moveDir.Z * 18)
+            or Vector3.new(targetBall.pos.X, myPos.Y, targetBall.pos.Z)
+
+        -- Rustigere MoveTo-updates (minder physics-jitter op MuMu)
+        if dodged or (now - lastMoveToT) >= TUNING.BossMoveToRefresh
+            or not lastTargetPos or (moveDest - lastTargetPos).Magnitude > 4 then
+            hum:MoveTo(moveDest)
+            lastMoveToT = now
+            lastTargetPos = moveDest
+        end
+
+        -- Veilige extra snelheid als het pad vrij is (blijft vóór de Boss-wave!)
+        if cfg.BossStepAssist and not dodged and (now - lastNudgeT) >= TUNING.BossNudgeInterval then
+            local stepLen = math.min(TUNING.BossNudgeStep, dist)
+            if not (cfg.BossAvoidWalls and rayCheckWall(myPos, moveDir, stepLen + 3, char)) then
+                local nextX = myPos.X + moveDir.X * stepLen
+                local nextZ = myPos.Z + moveDir.Z * stepLen
+                local fParams = RaycastParams.new()
+                fParams.FilterType = Enum.RaycastFilterType.Exclude
+                fParams.FilterDescendantsInstances = { char }
+                local groundHit = Workspace:Raycast(Vector3.new(nextX, myPos.Y + 8, nextZ), Vector3.new(0, -24, 0), fParams)
+                if groundHit then
+                    hrp.CFrame = CFrame.new(nextX, myPos.Y, nextZ) * hrp.CFrame.Rotation
+                    lastNudgeT = now
+                end
+            end
+        end
 
         if lastPos then
-            if (myPos - lastPos).Magnitude >= 0.35 then
-                lastProgressT = os.clock()
+            if (myPos - lastPos).Magnitude >= 0.4 then
+                lastProgressT = now
             else
-                local stuckDur = os.clock() - lastProgressT
+                local stuckDur = now - lastProgressT
                 if stuckDur > TUNING.BossStuckJumpSec then hum.Jump = true end
                 if stuckDur > TUNING.BossStuckAbortSec then break end
             end
@@ -1450,7 +1596,6 @@ task.spawn(function()
             if checkAndSellIfFull() then
                 task.wait(0.4)
             else
-                -- v3.4 fix: eerst grondballen op het veld opruimen zolang Boss actief is
                 if cfg.BossBallMagnet
                     and isBossActive()
                     and countGroundBallsLeft() > 0
@@ -1697,7 +1842,7 @@ task.spawn(function()
 end)
 
 -- ==========================================
--- 10. CRYSTAL-OBSIDIAN v3.4 GUI + DRAGGABLE MINI-SQUARE
+-- 10. CRYSTAL-OBSIDIAN v3.5 GUI + DRAGGABLE MINI-SQUARE
 -- ==========================================
 local UI = {}
 do
@@ -1742,6 +1887,8 @@ do
         pcall(function() RunService:Set3dRenderingEnabled(true) end)
         for _, c in ipairs(conns) do pcall(function() c:Disconnect() end) end
         table.clear(conns)
+        for _, oc in pairs(ownerConns) do pcall(function() oc:Disconnect() end) end
+        table.clear(ownerConns)
         for _, gc in ipairs(restoreGameConns) do pcall(function() if gc.Enable then gc:Enable() end end) end
         table.clear(restoreGameConns)
         if sg and sg.Parent then pcall(function() sg:Destroy() end) end
@@ -1878,7 +2025,7 @@ do
     verTxt.Size = UDim2.fromScale(1, 1)
     verTxt.BackgroundTransparency = 1
     verTxt.Font = Enum.Font.Code
-    verTxt.Text = "v3.4"
+    verTxt.Text = "v3.5"
     verTxt.TextColor3 = C.Cyan
     verTxt.TextSize = 10
 
@@ -2223,7 +2370,7 @@ do
 
     local pageTrain = createTab("Training & Base", 0.00, 0.34)
     createToggleCard(pageTrain, "Book Training (Equip + Buy + 2x)", "Pakt beste boek, koopt betere & claimt 2x bonus", "AutoBookTrain", 1, function(on)
-        if on then equipBestBookNow() end
+        if on and not cfg.AutoBlast then equipBestBookNow() end
     end)
     createToggleCard(pageTrain, "Auto TP Bonus TrainingZone", "Pakt vrije plek in X2/X3TrainingZone tijdens trainen", "AutoTrainZoneTP", 2)
     createToggleCard(pageTrain, "Auto Rebirth", "Rebirth zodra BrainPower het doel bereikt", "AutoRebirth", 3)
@@ -2303,15 +2450,16 @@ do
     local pageBlast = createTab("Blast & Boss", 0.34, 0.33)
     createToggleCard(pageBlast, "Auto Blast Farm", "Fast-TP normaal; pakt tijdens Boss eerst grondballen", "AutoBlast", 1)
     createToggleCard(pageBlast, "Auto Sell (Als Vol)", "Verkoopt niet-favorieten bij volle inventory", "AutoSellWhenFull", 2)
-    createToggleCard(pageBlast, "Boss Ball Run & Luchtballen", "Rent langs alle grondballen op het veld + luchtdraft", "BossBallMagnet", 3)
-    createToggleCard(pageBlast, "Magnet Step Assist", "Veilige stapjes (max 20 studs) op nabije grondballen", "BossStepAssist", 4)
-    createToggleCard(pageBlast, "Skip Drop & Chase Cutscenes", "Slaat dozen/totem popups & boss-intro direct over", "SkipAllCutscenes", 5)
+    createToggleCard(pageBlast, "Boss Ball Run & Luchtballen", "Rent langs alle grondballen (10-stud radius!)", "BossBallMagnet", 3)
+    createToggleCard(pageBlast, "Speed & Magnet Step Assist", "Veilige 22-stud stappen + forward boost vóór wave", "BossStepAssist", 4)
+    createToggleCard(pageBlast, "Ontwijk Boss Blokken & Jump", "Raycast ontwijkt LavaProp-muren + springt over golven", "BossAvoidWalls", 5)
+    createToggleCard(pageBlast, "Skip Drop & Chase Cutscenes", "Slaat dozen/totem popups & boss-intro direct over", "SkipAllCutscenes", 6)
 
     local bossLiveCard = Instance.new("Frame", pageBlast)
     bossLiveCard.Size = UDim2.new(1, -2, 0, 56)
     bossLiveCard.BackgroundColor3 = C.Panel
     bossLiveCard.BorderSizePixel = 0
-    bossLiveCard.LayoutOrder = 6
+    bossLiveCard.LayoutOrder = 7
     addCorner(bossLiveCard, 9)
     addStroke(bossLiveCard, C.Border, 1)
 
@@ -2320,7 +2468,7 @@ do
     bossHdr.Position = UDim2.fromOffset(10, 7)
     bossHdr.BackgroundTransparency = 1
     bossHdr.Font = Enum.Font.Code
-    bossHdr.Text = "LIVE BOSS & TERUGKEER STATUS"
+    bossHdr.Text = "LIVE BOSS STATUS"
     bossHdr.TextColor3 = C.Cyan
     bossHdr.TextSize = 10
     bossHdr.TextXAlignment = Enum.TextXAlignment.Left
@@ -2333,7 +2481,7 @@ do
     bossInfoLbl.TextColor3 = C.Text
     bossInfoLbl.TextSize = 11
     bossInfoLbl.TextXAlignment = Enum.TextXAlignment.Left
-    bossInfoLbl.Text = "Boss: NEE  ·  Grondballen over: 0  ·  Lucht: 0"
+    bossInfoLbl.Text = "Boss: NEE  ·  Ballen over: 0  ·  HP: —"
 
     local pageSystem = createTab("Stats & Debug", 0.67, 0.33)
     local infoStrip = Instance.new("Frame", pageSystem)
@@ -2401,16 +2549,22 @@ do
     createToggleCard(pageSystem, "Disable 3D Render (AFK)", "Spaar GPU & stroom 's nachts op MuMu", "Disable3D", 3, function(on)
         pcall(function() RunService:Set3dRenderingEnabled(not on) end)
     end)
-    createToggleCard(pageSystem, "Anti-AFK (Stil)", "Voorkomt 20-minuten idle kick", "AntiAFK", 4)
+    createToggleCard(pageSystem, "Low-GFX / Potato Mode", "Zet schaduwen & particles uit voor hogere FPS", "LowGFX", 4, function(on)
+        if on then applyLowGFX(true) end
+    end)
+    createToggleCard(pageSystem, "Anti-AFK (Stil)", "Voorkomt 20-minuten idle kick", "AntiAFK", 5)
 
-    createActionButton(pageSystem, "Copy Debug Rapport", C.BtnTeal, 5, function(btn)
+    createActionButton(pageSystem, "Copy Debug Rapport", C.BtnTeal, 6, function(btn)
         local _, rCount, bp, req = canRebirthNow()
         local sessR = math.max(0, rCount - State.startRebirths)
         local reqStr = (req == -1) and "MAX" or fmtNum(req)
         local invC = tostring(LocalPlayer:GetAttribute("InventoryCount") or 0)
         local invM = tostring(LocalPlayer:GetAttribute("InventoryMax") or 0)
+        local bHp = tonumber(ReplicatedStorage:GetAttribute("BossHP")) or 0
+        local bMax = tonumber(ReplicatedStorage:GetAttribute("BossMaxHP")) or 0
+        local bDmg = tonumber(LocalPlayer:GetAttribute("BossDamage")) or 0
         local lines = {
-            "=== MzD Hub v3.4 Rapport ===",
+            "=== MzD Hub v3.5 Rapport ===",
             "User: " .. tostring(LocalPlayer.Name) .. " | Duur: " .. fmtTime(os.time() - State.startTime),
             "Modus: " .. tostring(State.currentMode) .. " | BossActief: " .. tostring(isBossActive()),
             "Rebirths: " .. tostring(rCount) .. " (+" .. tostring(sessR) .. ") | BP: " .. fmtNum(bp) .. "/" .. reqStr,
@@ -2421,7 +2575,9 @@ do
             "Base MAX: " .. tostring(State.maxedCount) .. "/" .. tostring(State.placedCount) .. " (Cap " .. tostring(State.maxLvl) .. ") | Upgrades: " .. tostring(State.upgrades),
             "TrainZone: " .. tostring(State.trainZoneStatus) .. " | Inventory: " .. invC .. "/" .. invM,
             "Blasts: " .. tostring(State.totalBlasts) .. " | Ringen: " .. tostring(State.ringsHit) .. " | Skips: " .. tostring(State.chaseSkips),
-            string.format("BossRuns: %d | BossBallen: %d (Grond: %d, Lucht: %d)", State.bossRuns, State.bossBallsHit, State.bossGroundHits, State.bossAirHits),
+            string.format("BossRuns: %d | Ballen: %d (G:%d L:%d) | Dodges: %d | HP: %s/%s | Dmg: %s",
+                State.bossRuns, State.bossBallsHit, State.bossGroundHits, State.bossAirHits,
+                State.bossWallDodges, fmtNum(bHp), fmtNum(bMax), fmtNum(bDmg)),
             "--- Slots ---",
             State.slotLinesText,
         }
@@ -2457,10 +2613,14 @@ do
 end
 
 -- ==========================================
--- 11. LIVE UI REFRESH LOOP
+-- 11. LIVE UI REFRESH LOOP (v3.5 anti-rebuild cache)
 -- ==========================================
 task.spawn(function()
     local C = UI.C
+    local lastSlotsText = ""
+    local function setTextIfChanged(lbl, txt)
+        if lbl.Text ~= txt then lbl.Text = txt end
+    end
     local function getModeColor(mode)
         if mode == "BOSS RUN" or mode == "BOSS BLAST" then return C.Amber
         elseif mode == "FAST-TP" or mode == "VERKOPEN" then return C.Mint
@@ -2470,12 +2630,14 @@ task.spawn(function()
 
     while State.alive and UI.sg and UI.sg.Parent do
         local mCol = getModeColor(State.currentMode)
-        UI.miniDot.BackgroundColor3 = mCol
-        UI.miniStroke.Color = mCol
+        if UI.miniDot.BackgroundColor3 ~= mCol then
+            UI.miniDot.BackgroundColor3 = mCol
+            UI.miniStroke.Color = mCol
+        end
 
         if UI.main.Visible then
             UI.modeDot.BackgroundColor3 = mCol
-            UI.modeLbl.Text = State.currentMode
+            setTextIfChanged(UI.modeLbl, State.currentMode)
             UI.modeStroke.Color = (State.currentMode == "IDLE") and C.Border or mCol
 
             local _, rCur, bp, req = canRebirthNow()
@@ -2483,66 +2645,73 @@ task.spawn(function()
             local reqStr = (req == -1) and "MAX" or (req > 0 and fmtNum(req) or "?")
             local bpRatio = (req == -1) and 1 or ((req > 0) and math.clamp(bp / req, 0, 1) or 0)
 
-            UI.kpiRbVal.Text = tostring(rCur)
-            UI.kpiRbSub.Text = string.format("+%d deze sessie", sessR)
-            UI.kpiBpVal.Text = string.format("%s / %s", fmtNum(bp), reqStr)
+            setTextIfChanged(UI.kpiRbVal, tostring(rCur))
+            setTextIfChanged(UI.kpiRbSub, string.format("+%d deze sessie", sessR))
+            setTextIfChanged(UI.kpiBpVal, string.format("%s / %s", fmtNum(bp), reqStr))
             UI.kpiBpBar.Size = UDim2.new(bpRatio, 0, 1, 0)
 
             local baseRatio = (State.placedCount > 0) and math.clamp(State.maxedCount / State.placedCount, 0, 1) or 0
-            UI.kpiBaseVal.Text = string.format("%d / %d", State.maxedCount, State.placedCount)
+            setTextIfChanged(UI.kpiBaseVal, string.format("%d / %d", State.maxedCount, State.placedCount))
             local allMax = (State.placedCount > 0 and State.maxedCount >= State.placedCount)
             UI.kpiBaseVal.TextColor3 = allMax and C.Mint or C.Cyan
             UI.kpiBaseBar.BackgroundColor3 = allMax and C.Mint or C.Cyan
             UI.kpiBaseBar.Size = UDim2.new(baseRatio, 0, 1, 0)
 
-            UI.kpiBookVal.Text = State.bestBook
-            UI.kpiBookSub.Text = string.format("%d× bonus · %d gekocht", State.x2Claims, State.booksBought)
+            setTextIfChanged(UI.kpiBookVal, State.bestBook)
+            setTextIfChanged(UI.kpiBookSub, string.format("%d× bonus · %d gekocht", State.x2Claims, State.booksBought))
 
             if UI.pageTrain.Visible then
-                UI.slotsLbl.Text = State.slotLinesText
+                if lastSlotsText ~= State.slotLinesText then
+                    lastSlotsText = State.slotLinesText
+                    UI.slotsLbl.Text = State.slotLinesText
+                end
                 local gActive = State.wheelGoldenActive
-                UI.wheelHdr.Text = string.format("WHEEL STATUS  ·  %s  (Gedraaid: %d)", State.wheelStatus, State.wheelTotalSpins)
+                setTextIfChanged(UI.wheelHdr, string.format("WHEEL STATUS  ·  %s  (Gedraaid: %d)", State.wheelStatus, State.wheelTotalSpins))
                 UI.wheelHdr.TextColor3 = gActive and C.Amber or C.Cyan
                 UI.wheelCardStroke.Color = gActive and C.Amber or C.Border
-                UI.wheelInfoLbl.Text = string.format(
+                setTextIfChanged(UI.wheelInfoLbl, string.format(
                     "Spins: %d  ·  Free: %d/%d  ·  Volgende: %s  ·  Golden: %s",
                     State.wheelSpins,
                     State.wheelFreeHeld,
                     State.wheelMaxFree,
                     fmtMmSs(State.wheelTimeLeft),
                     gActive and "ACTIEF" or "Nee"
-                )
+                ))
             elseif UI.pageBlast.Visible then
-                local bTxt = isBossActive() and "ACTIEF" or "Nee"
-                UI.bossInfoLbl.Text = string.format(
-                    "Boss: %s   ·   Grondballen over: %d   ·   Luchtballen: %d\nTerugkeer: %s",
-                    bTxt,
+                local bActive = isBossActive()
+                local bHp = tonumber(ReplicatedStorage:GetAttribute("BossHP")) or 0
+                local bMax = tonumber(ReplicatedStorage:GetAttribute("BossMaxHP")) or 0
+                local hpTxt = (bMax > 0) and (fmtNum(bHp) .. "/" .. fmtNum(bMax)) or "—"
+                setTextIfChanged(UI.bossInfoLbl, string.format(
+                    "Boss: %s  ·  Ballen over: %d  ·  Dodges: %d\nHP: %s  ·  Modus: %s",
+                    bActive and "ACTIEF" or "Nee",
                     countGroundBallsLeft(),
-                    countAirBallsLeft(),
-                    (cfg.BossBallMagnet and isBossActive()) and "Veld ballen pakken" or "Snelle Fast-TP"
-                )
+                    State.bossWallDodges,
+                    hpTxt,
+                    (cfg.BossBallMagnet and bActive) and "Ball Sweep + Wall Avoid" or "Snelle Fast-TP"
+                ))
             elseif UI.pageSystem.Visible then
                 local invC = tonumber(LocalPlayer:GetAttribute("InventoryCount")) or 0
                 local invM = tonumber(LocalPlayer:GetAttribute("InventoryMax")) or 0
-                UI.statTimeVal.Text = fmtTime(os.time() - State.startTime)
-                UI.statZoneVal.Text = State.trainZoneStatus
+                setTextIfChanged(UI.statTimeVal, fmtTime(os.time() - State.startTime))
+                setTextIfChanged(UI.statZoneVal, State.trainZoneStatus)
                 if invM > 0 and invC >= invM then
-                    UI.statInvVal.Text = string.format("%d / %d (VOL)", invC, invM)
+                    setTextIfChanged(UI.statInvVal, string.format("%d / %d (VOL)", invC, invM))
                     UI.statInvVal.TextColor3 = C.Amber
                 else
-                    UI.statInvVal.Text = string.format("%d / %d", invC, invM)
+                    setTextIfChanged(UI.statInvVal, string.format("%d / %d", invC, invM))
                     UI.statInvVal.TextColor3 = C.Text
                 end
 
-                UI.stBlasts.Text = tostring(State.totalBlasts)
-                UI.stRings.Text = tostring(State.ringsHit)
-                UI.stBoss.Text = tostring(State.bossBallsHit)
-                UI.stBossSub.Text = string.format("G: %d · L: %d", State.bossGroundHits, State.bossAirHits)
-                UI.stBossRuns.Text = tostring(State.bossRuns)
-                UI.stX2.Text = tostring(State.x2Claims)
-                UI.stBooks.Text = tostring(State.booksBought)
-                UI.stUpgrades.Text = tostring(State.upgrades)
-                UI.stSkips.Text = tostring(State.chaseSkips)
+                setTextIfChanged(UI.stBlasts, tostring(State.totalBlasts))
+                setTextIfChanged(UI.stRings, tostring(State.ringsHit))
+                setTextIfChanged(UI.stBoss, tostring(State.bossBallsHit))
+                setTextIfChanged(UI.stBossSub, string.format("G:%d · L:%d · D:%d", State.bossGroundHits, State.bossAirHits, State.bossWallDodges))
+                setTextIfChanged(UI.stBossRuns, tostring(State.bossRuns))
+                setTextIfChanged(UI.stX2, tostring(State.x2Claims))
+                setTextIfChanged(UI.stBooks, tostring(State.booksBought))
+                setTextIfChanged(UI.stUpgrades, tostring(State.upgrades))
+                setTextIfChanged(UI.stSkips, tostring(State.chaseSkips))
             end
         end
         task.wait(TUNING.UiRefreshInterval)
