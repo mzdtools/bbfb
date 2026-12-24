@@ -17,42 +17,59 @@ local MODULES = {
 local function loadModuleSource(fileName)
     local localPath = BASE_FOLDER .. "/" .. fileName
     if isfile and readfile and isfile(localPath) then
-        return readfile(localPath)
+        local src = readfile(localPath)
+        if type(src) == "string" and #src > 0 then
+            return src, "local"
+        end
+        error("Local file is empty or unreadable: " .. localPath)
     end
     if REMOTE_BASE_URL and game.HttpGet then
-        return game:HttpGet(REMOTE_BASE_URL .. "/" .. fileName .. "?t=" .. tostring(os.time()))
+        local src = game:HttpGet(REMOTE_BASE_URL .. "/" .. fileName .. "?t=" .. tostring(os.time()))
+        if type(src) == "string" and #src > 0 then
+            return src, "remote"
+        end
+        error("Empty remote response for " .. fileName)
     end
-    error("[MzD] Could not load module: " .. fileName .. " (not found locally and REMOTE_BASE_URL is nil)")
+    error("Could not load module: " .. fileName .. " (not found locally and REMOTE_BASE_URL is unavailable)")
 end
 
 local ctx = {}
 
+local function failWithCleanup(msg)
+    if ctx.cleanupAll then
+        pcall(ctx.cleanupAll, false)
+    end
+    error("[MzD] " .. msg, 0)
+end
+
 for _, fileName in ipairs(MODULES) do
     local chunkName = "mzd-hub/" .. fileName
-    local src = loadModuleSource(fileName)
+    local loadOk, src, sourceKind = pcall(loadModuleSource, fileName)
+    if not loadOk then
+        failWithCleanup("Fetch error in " .. chunkName .. ": " .. tostring(src))
+    end
+
     local factory, compileErr = loadstring(src, chunkName)
     if not factory then
-        if ctx.cleanupAll then pcall(ctx.cleanupAll, false) end
-        error("[MzD] Compile error in " .. chunkName .. ": " .. tostring(compileErr))
+        failWithCleanup("Compile error in " .. chunkName .. " (" .. tostring(sourceKind) .. "): " .. tostring(compileErr))
     end
 
     local ok, modInitOrErr = xpcall(factory, debug.traceback)
     if not ok then
-        if ctx.cleanupAll then pcall(ctx.cleanupAll, false) end
-        error("[MzD] Load error in " .. chunkName .. ":\n" .. tostring(modInitOrErr))
+        failWithCleanup("Load error in " .. chunkName .. " (" .. tostring(sourceKind) .. "):\n" .. tostring(modInitOrErr))
     end
 
     if type(modInitOrErr) ~= "function" then
-        if ctx.cleanupAll then pcall(ctx.cleanupAll, false) end
-        error("[MzD] Module " .. chunkName .. " must return function(ctx)")
+        failWithCleanup("Module " .. chunkName .. " must return function(ctx)")
     end
 
-    local initOk, initErr = xpcall(function()
-        modInitOrErr(ctx)
-    end, debug.traceback)
+    local initOk, initErr = xpcall(modInitOrErr, debug.traceback, ctx)
     if not initOk then
-        if ctx.cleanupAll then pcall(ctx.cleanupAll, false) end
-        error("[MzD] Init error in " .. chunkName .. ":\n" .. tostring(initErr))
+        -- Core.lua zet getgenv().MzDHub_Cleanup eerder dan ctx.cleanupAll
+        if not ctx.cleanupAll and fileName == "Core.lua" and getgenv and type(getgenv().MzDHub_Cleanup) == "function" then
+            pcall(getgenv().MzDHub_Cleanup, false)
+        end
+        failWithCleanup("Init error in " .. chunkName .. " (" .. tostring(sourceKind) .. "):\n" .. tostring(initErr))
     end
 end
 
