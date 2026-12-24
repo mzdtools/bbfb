@@ -706,7 +706,7 @@ return function(ctx)
 
     local function isHighModActive(nowOverride)
         local now = nowOverride or getServerNow()
-        if modTracker.name and (modTracker.endsAt == 0 or modTracker.endsAt > now) then
+        if modTracker.name and (tonumber(modTracker.endsAt) or 0) > now then
             return modTracker.mult >= (tonumber(cfg.ModifierMinMult) or 7)
         end
         return false
