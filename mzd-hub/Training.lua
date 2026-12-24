@@ -54,11 +54,19 @@ return function(ctx)
     -- ==========================================
     -- 1. BOOK TRAINING (PAUSES DURING TOP EVENTS)
     -- ==========================================
-    local equipBestBookNow, isHoldingBook
+    local equipBestBookNow, isHoldingBook, invalidateBookSync
     do
         local bookScoreCache, catalogBooks = {}, nil
         local failedBookTry, lastBookBuyTick = {}, 0
         local cachedX2Btn, lastX2Claim = nil, 0
+        local lastEquipAttemptTick, equipRetryCount, lastEquipBookKey = 0, 0, nil
+        local lastRemoteSyncTick, lastRemoteSyncBook, lastRemoteSyncChar = 0, nil, nil
+
+        invalidateBookSync = function()
+            State.lastSyncedBook = nil
+            equipRetryCount = 0
+            lastEquipAttemptTick = 0
+        end
 
         local function getBookData(bookId)
             if not (bookId and Mods.BookConfig) then return nil end
@@ -131,20 +139,62 @@ return function(ctx)
         end
 
         equipBestBookNow = function()
-            if not State.alive or isBlastFarmingActive() then return end
+            if not (State.alive and cfg.AutoBookTrain) then return end
+            if isBlastFarmingActive() or State.blastInFlight or State.bossRunActive then
+                equipRetryCount = 0
+                lastEquipAttemptTick = 0
+                return
+            end
             local char = LocalPlayer.Character
             local hum = char and char:FindFirstChildOfClass("Humanoid")
-            if not (char and hum and hum.Health > 0) then return end
+            local hrp = char and char:FindFirstChild("HumanoidRootPart")
+            if not (char and hum and hum.Health > 0 and hrp) then return end
+            if isPlayerInBlastZone(hrp.Position) then
+                equipRetryCount = 0
+                lastEquipAttemptTick = 0
+                return
+            end
+
             local bestTool = findBestBookTool()
             if not bestTool then State.bestBook = "Geen boek"; return end
             local bookId = bestTool:GetAttribute("BookId")
-            State.bestBook = tostring(bookId or bestTool.Name)
-            if bestTool.Parent ~= char then
-                safeCall("Training.EquipTool", function() hum:EquipTool(bestTool) end)
-                State.lastSyncedBook = nil
+            local bookKey = tostring(bookId or bestTool.Name)
+            State.bestBook = bookKey
+
+            local now = os.clock()
+            if lastEquipBookKey ~= bookKey then
+                lastEquipBookKey = bookKey
+                equipRetryCount = 0
+                lastEquipAttemptTick = 0
             end
+
+            if bestTool.Parent ~= char then
+                if equipRetryCount > 0 then
+                    local backoff = math.min(15, 2 * (2 ^ (equipRetryCount - 1)))
+                    if (now - lastEquipAttemptTick) < backoff then
+                        return
+                    end
+                end
+                local wasFirstTry = (equipRetryCount == 0)
+                lastEquipAttemptTick = now
+                equipRetryCount = math.min(equipRetryCount + 1, 10)
+                safeCall("Training.EquipTool", function() hum:EquipTool(bestTool) end)
+                if wasFirstTry then
+                    State.lastSyncedBook = nil
+                end
+            else
+                equipRetryCount = 0
+            end
+
             if bookId and State.lastSyncedBook ~= bookId then
+                local sameBookSameChar = (lastRemoteSyncBook == bookId and lastRemoteSyncChar == char)
+                if sameBookSameChar and (now - lastRemoteSyncTick) < 2.5 then
+                    return
+                end
                 State.lastSyncedBook = bookId
+                lastRemoteSyncBook = bookId
+                lastRemoteSyncChar = char
+                lastRemoteSyncTick = now
                 if Rem.TrainEquipBook then safeCall("Training.TrainEquipBook", function() Rem.TrainEquipBook:FireServer(bookId) end) end
                 if Rem.ShopEquipBook then safeCall("Training.ShopEquipBook", function() Rem.ShopEquipBook:FireServer(bookId) end) end
             end
@@ -215,7 +265,11 @@ return function(ctx)
 
         if Rem.BookShopResult and Rem.BookShopResult:IsA("RemoteEvent") then
             bind(Rem.BookShopResult.OnClientEvent, function(ok)
-                if ok then State.booksBought += 1; State.lastSyncedBook = nil; task.delay(0.25, equipBestBookNow) end
+                if ok then
+                    State.booksBought += 1
+                    invalidateBookSync()
+                    if cfg.AutoBookTrain then task.delay(0.25, equipBestBookNow) end
+                end
             end, "Training.BookShopResult")
         end
 
@@ -250,8 +304,10 @@ return function(ctx)
         end
 
         bind(LocalPlayer.CharacterAdded, function()
-            State.lastSyncedBook = nil
-            if cfg.AutoBookTrain and not isBlastFarmingActive() then task.delay(0.4, equipBestBookNow) end
+            invalidateBookSync()
+            if cfg.AutoBookTrain and not isBlastFarmingActive() and not State.blastInFlight and not State.bossRunActive then
+                task.delay(0.4, equipBestBookNow)
+            end
         end, "Training.CharacterAdded")
 
         task.spawn(function()
@@ -435,14 +491,18 @@ return function(ctx)
                 elseif rem:IsA("RemoteFunction") then rem:InvokeServer() end
             end)
         end
-        State.lastSyncedBook = nil
-        if cfg.AutoBookTrain and not isBlastFarmingActive() then task.delay(0.45, equipBestBookNow) end
+        invalidateBookSync()
+        if cfg.AutoBookTrain and not isBlastFarmingActive() and not State.blastInFlight and not State.bossRunActive then
+            task.delay(0.45, equipBestBookNow)
+        end
     end
 
     if Rem.RebirthDone then
         bind(Rem.RebirthDone.OnClientEvent, function()
-            State.lastSyncedBook = nil
-            if cfg.AutoBookTrain and not isBlastFarmingActive() then task.delay(0.4, equipBestBookNow) end
+            invalidateBookSync()
+            if cfg.AutoBookTrain and not isBlastFarmingActive() and not State.blastInFlight and not State.bossRunActive then
+                task.delay(0.4, equipBestBookNow)
+            end
         end, "Rebirth.Done")
     end
 
