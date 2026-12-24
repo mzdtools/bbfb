@@ -68,6 +68,21 @@ return function(ctx)
         local function addCorner(p, r)
             local c = Instance.new("UICorner"); c.CornerRadius = UDim.new(0, r); c.Parent = p; return c
         end
+        local function mkLabel(parent, txt, size, pos, font, textSize, col, xAlign, yAlign)
+            local l = Instance.new("TextLabel", parent)
+            l.Size = size; l.Position = pos or UDim2.new(); l.BackgroundTransparency = 1
+            l.Font = font or Enum.Font.Gotham; l.Text = txt or ""; l.TextSize = textSize or 11; l.TextColor3 = col or C.Text
+            l.TextXAlignment = xAlign or Enum.TextXAlignment.Left
+            if yAlign then l.TextYAlignment = yAlign end
+            return l
+        end
+        local function mkCard(parent, height, ord, strokeCol)
+            local f = Instance.new("Frame", parent)
+            f.Size = UDim2.new(1, -2, 0, height); f.BackgroundColor3 = C.Panel; f.BorderSizePixel = 0; f.LayoutOrder = ord
+            addCorner(f, 9)
+            local st = addStroke(f, strokeCol or C.Border, 1)
+            return f, st
+        end
         local function clampVP(obj, x, y)
             local cam = Workspace.CurrentCamera
             local vp = cam and cam.ViewportSize or Vector2.new(1280, 720)
@@ -116,25 +131,21 @@ return function(ctx)
         local logoB = Instance.new("Frame", topbar); logoB.Size = UDim2.fromOffset(42, 26); logoB.Position = UDim2.fromOffset(12, 10)
         logoB.BackgroundColor3 = Color3.new(1, 1, 1); logoB.BorderSizePixel = 0; addCorner(logoB, 7)
         local lg = Instance.new("UIGradient", logoB); lg.Color = ColorSequence.new(Color3.fromRGB(0, 195, 225), Color3.fromRGB(0, 230, 175)); lg.Rotation = 45
-        local lt = Instance.new("TextLabel", logoB); lt.Size = UDim2.fromScale(1, 1); lt.BackgroundTransparency = 1
-        lt.Font = Enum.Font.GothamBlack; lt.Text = "MzD"; lt.TextColor3 = Color3.fromRGB(6, 16, 22); lt.TextSize = 12
+        mkLabel(logoB, "MzD", UDim2.fromScale(1, 1), nil, Enum.Font.GothamBlack, 12, Color3.fromRGB(6, 16, 22), Enum.TextXAlignment.Center)
 
-        local titleL = Instance.new("TextLabel", topbar); titleL.Size = UDim2.fromOffset(72, 46); titleL.Position = UDim2.fromOffset(62, 0)
-        titleL.BackgroundTransparency = 1; titleL.Font = Enum.Font.GothamBold; titleL.Text = "MzD Hub"; titleL.TextColor3 = C.Text; titleL.TextSize = 14; titleL.TextXAlignment = Enum.TextXAlignment.Left
+        mkLabel(topbar, "MzD Hub", UDim2.fromOffset(72, 46), UDim2.fromOffset(62, 0), Enum.Font.GothamBold, 14, C.Text)
 
         local vpPill = Instance.new("Frame", topbar); vpPill.Size = UDim2.fromOffset(38, 18); vpPill.Position = UDim2.fromOffset(130, 14)
         vpPill.BackgroundColor3 = C.Card; vpPill.BorderSizePixel = 0; addCorner(vpPill, 5); addStroke(vpPill, C.Border, 1)
-        local vt = Instance.new("TextLabel", vpPill); vt.Size = UDim2.fromScale(1, 1); vt.BackgroundTransparency = 1
-        vt.Font = Enum.Font.Code; vt.Text = "v3.7"; vt.TextColor3 = C.Cyan; vt.TextSize = 10
+        mkLabel(vpPill, "v3.7", UDim2.fromScale(1, 1), nil, Enum.Font.Code, 10, C.Cyan, Enum.TextXAlignment.Center)
 
         local modePill = Instance.new("Frame", topbar); modePill.Size = UDim2.fromOffset(130, 22); modePill.Position = UDim2.new(1, -206, 0.5, -11)
         modePill.BackgroundColor3 = C.Card; modePill.BorderSizePixel = 0; addCorner(modePill, 11)
         local modeStroke = addStroke(modePill, C.Border, 1)
         local modeDot = Instance.new("Frame", modePill); modeDot.Size = UDim2.fromOffset(7, 7); modeDot.Position = UDim2.new(0, 9, 0.5, -3.5)
         modeDot.BackgroundColor3 = C.Muted; modeDot.BorderSizePixel = 0; addCorner(modeDot, 4)
-        local modeLbl = Instance.new("TextLabel", modePill); modeLbl.Size = UDim2.new(1, -24, 1, 0); modeLbl.Position = UDim2.fromOffset(21, 0)
-        modeLbl.BackgroundTransparency = 1; modeLbl.Font = Enum.Font.GothamBold; modeLbl.Text = "IDLE"; modeLbl.TextColor3 = C.Text; modeLbl.TextSize = 10
-        modeLbl.TextXAlignment = Enum.TextXAlignment.Left; modeLbl.TextTruncate = Enum.TextTruncate.AtEnd
+        local modeLbl = mkLabel(modePill, "IDLE", UDim2.new(1, -24, 1, 0), UDim2.fromOffset(21, 0), Enum.Font.GothamBold, 10, C.Text)
+        modeLbl.TextTruncate = Enum.TextTruncate.AtEnd
 
         local minBtn = Instance.new("TextButton", topbar); minBtn.Size = UDim2.fromOffset(28, 28); minBtn.Position = UDim2.new(1, -68, 0.5, -14)
         minBtn.BackgroundColor3 = C.Card; minBtn.Font = Enum.Font.GothamBold; minBtn.Text = "–"; minBtn.TextColor3 = C.Text; minBtn.TextSize = 16; minBtn.BorderSizePixel = 0
@@ -149,10 +160,8 @@ return function(ctx)
         addCorner(miniTile, 14)
         local miniStroke = addStroke(miniTile, C.Cyan, 1.8, 0.1)
         local mIn = Instance.new("Frame", miniTile); mIn.Size = UDim2.new(1, -6, 1, -6); mIn.Position = UDim2.fromOffset(3, 3); mIn.BackgroundColor3 = C.Card; mIn.BorderSizePixel = 0; addCorner(mIn, 11)
-        local mLg = Instance.new("TextLabel", mIn); mLg.Size = UDim2.new(1, 0, 0, 26); mLg.Position = UDim2.fromOffset(0, 10); mLg.BackgroundTransparency = 1
-        mLg.Font = Enum.Font.GothamBlack; mLg.Text = "MzD"; mLg.TextColor3 = C.Cyan; mLg.TextSize = 15
-        local mSb = Instance.new("TextLabel", mIn); mSb.Size = UDim2.new(1, 0, 0, 14); mSb.Position = UDim2.fromOffset(0, 32); mSb.BackgroundTransparency = 1
-        mSb.Font = Enum.Font.Code; mSb.Text = "OPEN"; mSb.TextColor3 = C.Muted; mSb.TextSize = 9
+        mkLabel(mIn, "MzD", UDim2.new(1, 0, 0, 26), UDim2.fromOffset(0, 10), Enum.Font.GothamBlack, 15, C.Cyan, Enum.TextXAlignment.Center)
+        mkLabel(mIn, "OPEN", UDim2.new(1, 0, 0, 14), UDim2.fromOffset(0, 32), Enum.Font.Code, 9, C.Muted, Enum.TextXAlignment.Center)
         local miniDot = Instance.new("Frame", miniTile); miniDot.Size = UDim2.fromOffset(10, 10); miniDot.Position = UDim2.new(1, -12, 0, 4)
         miniDot.BackgroundColor3 = C.Mint; miniDot.BorderSizePixel = 0; addCorner(miniDot, 5); addStroke(miniDot, C.Bg, 1.5)
 
@@ -171,12 +180,9 @@ return function(ctx)
         local function mkKpi(xs, ws, lbl, acc, bar)
             local b = Instance.new("Frame", kpiStrip); b.Size = UDim2.new(ws, -6, 1, 0); b.Position = UDim2.new(xs, 3, 0, 0)
             b.BackgroundColor3 = C.Panel; b.BorderSizePixel = 0; addCorner(b, 10); addStroke(b, C.Border, 1)
-            local t = Instance.new("TextLabel", b); t.Size = UDim2.new(1, -14, 0, 14); t.Position = UDim2.fromOffset(9, 7); t.BackgroundTransparency = 1
-            t.Font = Enum.Font.Code; t.TextSize = 9; t.TextColor3 = C.Muted; t.TextXAlignment = Enum.TextXAlignment.Left; t.Text = lbl
-            local v = Instance.new("TextLabel", b); v.Size = UDim2.new(1, -14, 0, 22); v.Position = UDim2.fromOffset(9, 21); v.BackgroundTransparency = 1
-            v.Font = Enum.Font.GothamBold; v.TextSize = 14; v.TextColor3 = acc; v.TextXAlignment = Enum.TextXAlignment.Left; v.TextTruncate = Enum.TextTruncate.AtEnd; v.Text = "—"
-            local s = Instance.new("TextLabel", b); s.Size = UDim2.new(1, -14, 0, 12); s.Position = UDim2.fromOffset(9, 43); s.BackgroundTransparency = 1
-            s.Font = Enum.Font.Gotham; s.TextSize = 9; s.TextColor3 = C.Muted; s.TextXAlignment = Enum.TextXAlignment.Left; s.TextTruncate = Enum.TextTruncate.AtEnd; s.Text = ""
+            mkLabel(b, lbl, UDim2.new(1, -14, 0, 14), UDim2.fromOffset(9, 7), Enum.Font.Code, 9, C.Muted)
+            local v = mkLabel(b, "—", UDim2.new(1, -14, 0, 22), UDim2.fromOffset(9, 21), Enum.Font.GothamBold, 14, acc); v.TextTruncate = Enum.TextTruncate.AtEnd
+            local s = mkLabel(b, "", UDim2.new(1, -14, 0, 12), UDim2.fromOffset(9, 43), Enum.Font.Gotham, 9, C.Muted); s.TextTruncate = Enum.TextTruncate.AtEnd
             local bf = nil
             if bar then
                 local bg = Instance.new("Frame", b); bg.Size = UDim2.new(1, -18, 0, 4); bg.Position = UDim2.new(0, 9, 1, -10); bg.BackgroundColor3 = C.Off; bg.BorderSizePixel = 0; addCorner(bg, 2)
@@ -215,10 +221,8 @@ return function(ctx)
             local c = Instance.new("Frame", pg); c.Size = UDim2.new(1, -2, 0, 46); c.BackgroundColor3 = C.Card; c.BorderSizePixel = 0; c.LayoutOrder = ord
             addCorner(c, 9); addStroke(c, C.Border, 1)
             local st = Instance.new("Frame", c); st.Size = UDim2.new(0, 3, 0, 24); st.Position = UDim2.new(0, 0, 0.5, -12); st.BackgroundColor3 = C.Mint; st.BorderSizePixel = 0; addCorner(st, 2)
-            local lb = Instance.new("TextLabel", c); lb.Size = UDim2.new(1, -76, 0, 18); lb.Position = UDim2.fromOffset(14, 6); lb.BackgroundTransparency = 1
-            lb.Font = Enum.Font.GothamBold; lb.Text = title; lb.TextColor3 = C.Text; lb.TextSize = 12; lb.TextXAlignment = Enum.TextXAlignment.Left
-            local sb = Instance.new("TextLabel", c); sb.Size = UDim2.new(1, -76, 0, 15); sb.Position = UDim2.fromOffset(14, 24); sb.BackgroundTransparency = 1
-            sb.Font = Enum.Font.Gotham; sb.Text = sub; sb.TextColor3 = C.Muted; sb.TextSize = 10; sb.TextXAlignment = Enum.TextXAlignment.Left; sb.TextTruncate = Enum.TextTruncate.AtEnd
+            mkLabel(c, title, UDim2.new(1, -76, 0, 18), UDim2.fromOffset(14, 6), Enum.Font.GothamBold, 12, C.Text)
+            local sb = mkLabel(c, sub, UDim2.new(1, -76, 0, 15), UDim2.fromOffset(14, 24), Enum.Font.Gotham, 10, C.Muted); sb.TextTruncate = Enum.TextTruncate.AtEnd
             local sw = Instance.new("TextButton", c); sw.Size = UDim2.fromOffset(44, 22); sw.Position = UDim2.new(1, -56, 0.5, -11); sw.Text = ""; sw.AutoButtonColor = false; sw.BorderSizePixel = 0; addCorner(sw, 11)
             local kn = Instance.new("Frame", sw); kn.Size = UDim2.fromOffset(16, 16); kn.BackgroundColor3 = Color3.new(1, 1, 1); kn.BorderSizePixel = 0; addCorner(kn, 8)
             local function sync(inst)
@@ -262,40 +266,33 @@ return function(ctx)
             task.delay(1.2, function() if b and b.Parent then b.Text = "Collect All Cash Nu" end end)
         end)
 
-        local slotsCard = Instance.new("Frame", pageTrain); slotsCard.Size = UDim2.new(1, -2, 0, 20); slotsCard.AutomaticSize = Enum.AutomaticSize.Y
-        slotsCard.BackgroundColor3 = C.Panel; slotsCard.BorderSizePixel = 0; slotsCard.LayoutOrder = 6; addCorner(slotsCard, 9); addStroke(slotsCard, C.Border, 1)
+        local slotsCard = mkCard(pageTrain, 20, 6)
+        slotsCard.AutomaticSize = Enum.AutomaticSize.Y
         local scP = Instance.new("UIPadding", slotsCard); scP.PaddingTop = UDim.new(0, 8); scP.PaddingBottom = UDim.new(0, 8); scP.PaddingLeft = UDim.new(0, 10); scP.PaddingRight = UDim.new(0, 10)
         Instance.new("UIListLayout", slotsCard).Padding = UDim.new(0, 4)
-        local sHdr = Instance.new("TextLabel", slotsCard); sHdr.Size = UDim2.new(1, 0, 0, 14); sHdr.BackgroundTransparency = 1; sHdr.Font = Enum.Font.Code; sHdr.Text = "BASE BRAINROTS"; sHdr.TextColor3 = C.Cyan; sHdr.TextSize = 10; sHdr.TextXAlignment = Enum.TextXAlignment.Left
-        local slotsLbl = Instance.new("TextLabel", slotsCard); slotsLbl.Size = UDim2.new(1, 0, 0, 0); slotsLbl.AutomaticSize = Enum.AutomaticSize.Y; slotsLbl.BackgroundTransparency = 1
-        slotsLbl.Font = Enum.Font.Code; slotsLbl.TextColor3 = C.Text; slotsLbl.TextSize = 10; slotsLbl.TextXAlignment = Enum.TextXAlignment.Left; slotsLbl.TextYAlignment = Enum.TextYAlignment.Top; slotsLbl.Text = "Base laden..."
+        mkLabel(slotsCard, "BASE BRAINROTS", UDim2.new(1, 0, 0, 14), nil, Enum.Font.Code, 10, C.Cyan)
+        local slotsLbl = mkLabel(slotsCard, "Base laden...", UDim2.new(1, 0, 0, 0), nil, Enum.Font.Code, 10, C.Text, Enum.TextXAlignment.Left, Enum.TextYAlignment.Top)
+        slotsLbl.AutomaticSize = Enum.AutomaticSize.Y
 
         -- TAB 2: EVENTS
         local pageEvents = createTab("Events", 0.25, 0.25)
-        local evCard = Instance.new("Frame", pageEvents); evCard.Size = UDim2.new(1, -2, 0, 86); evCard.BackgroundColor3 = C.Panel; evCard.BorderSizePixel = 0; evCard.LayoutOrder = 1
-        addCorner(evCard, 9); local eventCardStroke = addStroke(evCard, C.Border, 1)
-        local eventHdr = Instance.new("TextLabel", evCard); eventHdr.Size = UDim2.new(1, -20, 0, 14); eventHdr.Position = UDim2.fromOffset(10, 7); eventHdr.BackgroundTransparency = 1
-        eventHdr.Font = Enum.Font.Code; eventHdr.Text = "EVENT PRIORITEIT  ·  Laden..."; eventHdr.TextColor3 = C.Cyan; eventHdr.TextSize = 10; eventHdr.TextXAlignment = Enum.TextXAlignment.Left
-        local eventInfoLbl = Instance.new("TextLabel", evCard); eventInfoLbl.Size = UDim2.new(1, -20, 0, 56); eventInfoLbl.Position = UDim2.fromOffset(10, 23); eventInfoLbl.BackgroundTransparency = 1
-        eventInfoLbl.Font = Enum.Font.GothamMedium; eventInfoLbl.TextColor3 = C.Text; eventInfoLbl.TextSize = 10.5; eventInfoLbl.TextXAlignment = Enum.TextXAlignment.Left; eventInfoLbl.TextYAlignment = Enum.TextYAlignment.Top
-        eventInfoLbl.Text = "Laden..."
+        local evCard, eventCardStroke = mkCard(pageEvents, 86, 1)
+        local eventHdr = mkLabel(evCard, "EVENT PRIORITEIT  ·  Laden...", UDim2.new(1, -20, 0, 14), UDim2.fromOffset(10, 7), Enum.Font.Code, 10, C.Cyan)
+        local eventInfoLbl = mkLabel(evCard, "Laden...", UDim2.new(1, -20, 0, 56), UDim2.fromOffset(10, 23), Enum.Font.GothamMedium, 10.5, C.Text, Enum.TextXAlignment.Left, Enum.TextYAlignment.Top)
 
         mkToggle(pageEvents, "1. Auto Farm Boss Event", "Pauzeert Book Train -> Boss blast & ballen -> Hervat", "AutoBossEvent", 2, function(on) if on then local r = getActiveEventReason(); if r then engageEventMode(r) end end end)
         mkToggle(pageEvents, "2. Auto Farm Lucky Oni Event", "Stopt Book Train -> Vangt fruit in vlucht (10 = 1 Roll)", "AutoOniEvent", 3, function(on) if on then local r = getActiveEventReason(); if r then engageEventMode(r) end end end)
         mkToggle(pageEvents, "Auto Roll Lucky Oni (Optioneel)", "Roept Oni.Roll aan zodra Rolls > 0 (args ongecheckt)", "AutoOniRoll", 4)
         mkToggle(pageEvents, "3. Auto Blast Modifier Events (7x+)", "Lava 8x · Electric 7.5x · Hacker 7x · Taco 7x", "AutoModifierEvents", 5)
         mkToggle(pageEvents, "4. Auto Candy Storm Event", "Vangt snoep tijdens vlucht zodra CandyStorm actief is", "AutoCandyStorm", 6)
-        mkToggle(pageEvents, "Terug naar trainingsplek na Event", "Zet je na afloop terug op je vorige trainingsplek", "ReturnAfterEvent", 7)
+        mkToggle(pageEvents, "Terug naar base/trainingsplek na Event", "Zet je na afloop terug op je vorige plek (fallback: base)", "ReturnAfterEvent", 7)
         mkToggle(pageEvents, "Auto Wheel Spin (Fast)", "Remote (3x bij Golden Wheel, geen TP)", "AutoWheel", 8)
         mkToggle(pageEvents, "Save voor Golden Wheel", "Spaart tot WheelGolden; draait 1 bij 10/10 cap", "WheelSaveForGolden", 9)
         mkToggle(pageEvents, "Auto TP Bonus TrainingZone (X2–X5)", "Pakt PowerEvent zones (pauzeert bij top-events)", "AutoTrainZoneTP", 10)
 
-        local wheelCard = Instance.new("Frame", pageEvents); wheelCard.Size = UDim2.new(1, -2, 0, 48); wheelCard.BackgroundColor3 = C.Panel; wheelCard.BorderSizePixel = 0; wheelCard.LayoutOrder = 11
-        addCorner(wheelCard, 9); local wheelCardStroke = addStroke(wheelCard, C.Border, 1)
-        local wheelHdr = Instance.new("TextLabel", wheelCard); wheelHdr.Size = UDim2.new(1, -20, 0, 14); wheelHdr.Position = UDim2.fromOffset(10, 6); wheelHdr.BackgroundTransparency = 1
-        wheelHdr.Font = Enum.Font.Code; wheelHdr.Text = "WHEEL STATUS"; wheelHdr.TextColor3 = C.Cyan; wheelHdr.TextSize = 10; wheelHdr.TextXAlignment = Enum.TextXAlignment.Left
-        local wheelInfoLbl = Instance.new("TextLabel", wheelCard); wheelInfoLbl.Size = UDim2.new(1, -20, 0, 18); wheelInfoLbl.Position = UDim2.fromOffset(10, 22); wheelInfoLbl.BackgroundTransparency = 1
-        wheelInfoLbl.Font = Enum.Font.GothamMedium; wheelInfoLbl.TextColor3 = C.Text; wheelInfoLbl.TextSize = 11; wheelInfoLbl.TextXAlignment = Enum.TextXAlignment.Left; wheelInfoLbl.Text = "—"
+        local wheelCard, wheelCardStroke = mkCard(pageEvents, 48, 11)
+        local wheelHdr = mkLabel(wheelCard, "WHEEL STATUS", UDim2.new(1, -20, 0, 14), UDim2.fromOffset(10, 6), Enum.Font.Code, 10, C.Cyan)
+        local wheelInfoLbl = mkLabel(wheelCard, "—", UDim2.new(1, -20, 0, 18), UDim2.fromOffset(10, 22), Enum.Font.GothamMedium, 11, C.Text)
 
         -- TAB 3: BLAST & BOSS
         local pageBlast = createTab("Blast & Boss", 0.50, 0.25)
@@ -306,21 +303,17 @@ return function(ctx)
         mkToggle(pageBlast, "Ontwijk Boss Blokken & Jump", "Raycast ontwijkt LavaProp-muren + springt over golven", "BossAvoidWalls", 5)
         mkToggle(pageBlast, "Skip Drop & Chase Cutscenes", "Slaat dozen/totem popups & boss-intro direct over", "SkipAllCutscenes", 6)
 
-        local bCard = Instance.new("Frame", pageBlast); bCard.Size = UDim2.new(1, -2, 0, 56); bCard.BackgroundColor3 = C.Panel; bCard.BorderSizePixel = 0; bCard.LayoutOrder = 7
-        addCorner(bCard, 9); addStroke(bCard, C.Border, 1)
-        local bHdr = Instance.new("TextLabel", bCard); bHdr.Size = UDim2.new(1, -20, 0, 14); bHdr.Position = UDim2.fromOffset(10, 7); bHdr.BackgroundTransparency = 1
-        bHdr.Font = Enum.Font.Code; bHdr.Text = "LIVE BOSS & ONI VLIEG STATUS"; bHdr.TextColor3 = C.Cyan; bHdr.TextSize = 10; bHdr.TextXAlignment = Enum.TextXAlignment.Left
-        local bossInfoLbl = Instance.new("TextLabel", bCard); bossInfoLbl.Size = UDim2.new(1, -20, 0, 26); bossInfoLbl.Position = UDim2.fromOffset(10, 24); bossInfoLbl.BackgroundTransparency = 1
-        bossInfoLbl.Font = Enum.Font.GothamMedium; bossInfoLbl.TextColor3 = C.Text; bossInfoLbl.TextSize = 11; bossInfoLbl.TextXAlignment = Enum.TextXAlignment.Left; bossInfoLbl.Text = "—"
+        local bCard = mkCard(pageBlast, 56, 7)
+        mkLabel(bCard, "LIVE BOSS & ONI VLIEG STATUS", UDim2.new(1, -20, 0, 14), UDim2.fromOffset(10, 7), Enum.Font.Code, 10, C.Cyan)
+        local bossInfoLbl = mkLabel(bCard, "—", UDim2.new(1, -20, 0, 26), UDim2.fromOffset(10, 24), Enum.Font.GothamMedium, 11, C.Text)
 
         -- TAB 4: STATS & DEBUG
         local pageSystem = createTab("Stats & Debug", 0.75, 0.25)
-        local infoStrip = Instance.new("Frame", pageSystem); infoStrip.Size = UDim2.new(1, -2, 0, 48); infoStrip.BackgroundColor3 = C.Panel; infoStrip.BorderSizePixel = 0; infoStrip.LayoutOrder = 1
-        addCorner(infoStrip, 9); addStroke(infoStrip, C.Border, 1)
+        local infoStrip = mkCard(pageSystem, 48, 1)
         local function mkCell(xs, ws, ti)
             local f = Instance.new("Frame", infoStrip); f.Size = UDim2.new(ws, -8, 1, -12); f.Position = UDim2.new(xs, 6, 0, 6); f.BackgroundTransparency = 1
-            local h = Instance.new("TextLabel", f); h.Size = UDim2.new(1, 0, 0, 12); h.BackgroundTransparency = 1; h.Font = Enum.Font.Code; h.Text = ti; h.TextColor3 = C.Muted; h.TextSize = 9; h.TextXAlignment = Enum.TextXAlignment.Left
-            local v = Instance.new("TextLabel", f); v.Size = UDim2.new(1, 0, 0, 20); v.Position = UDim2.fromOffset(0, 13); v.BackgroundTransparency = 1; v.Font = Enum.Font.GothamBold; v.Text = "—"; v.TextColor3 = C.Text; v.TextSize = 12; v.TextXAlignment = Enum.TextXAlignment.Left; v.TextTruncate = Enum.TextTruncate.AtEnd
+            mkLabel(f, ti, UDim2.new(1, 0, 0, 12), nil, Enum.Font.Code, 9, C.Muted)
+            local v = mkLabel(f, "—", UDim2.new(1, 0, 0, 20), UDim2.fromOffset(0, 13), Enum.Font.GothamBold, 12, C.Text); v.TextTruncate = Enum.TextTruncate.AtEnd
             return v
         end
         local statTimeVal = mkCell(0.00, 0.25, "SESSIEDUUR")
@@ -331,9 +324,9 @@ return function(ctx)
         local grid = Instance.new("UIGridLayout", gridHolder); grid.CellSize = UDim2.new(0.25, -6, 0, 52); grid.CellPadding = UDim2.fromOffset(8, 8); grid.SortOrder = Enum.SortOrder.LayoutOrder
         local function mkTile(lbl, acc, ord)
             local t = Instance.new("Frame", gridHolder); t.BackgroundColor3 = C.Card; t.BorderSizePixel = 0; t.LayoutOrder = ord; addCorner(t, 8); addStroke(t, C.Border, 1)
-            local h = Instance.new("TextLabel", t); h.Size = UDim2.new(1, -12, 0, 12); h.Position = UDim2.fromOffset(8, 5); h.BackgroundTransparency = 1; h.Font = Enum.Font.Code; h.Text = lbl; h.TextColor3 = C.Muted; h.TextSize = 9; h.TextXAlignment = Enum.TextXAlignment.Left
-            local v = Instance.new("TextLabel", t); v.Size = UDim2.new(1, -12, 0, 18); v.Position = UDim2.fromOffset(8, 18); v.BackgroundTransparency = 1; v.Font = Enum.Font.GothamBold; v.Text = "0"; v.TextColor3 = acc; v.TextSize = 14; v.TextXAlignment = Enum.TextXAlignment.Left
-            local s = Instance.new("TextLabel", t); s.Size = UDim2.new(1, -12, 0, 11); s.Position = UDim2.fromOffset(8, 37); s.BackgroundTransparency = 1; s.Font = Enum.Font.Gotham; s.Text = ""; s.TextColor3 = C.Muted; s.TextSize = 8; s.TextXAlignment = Enum.TextXAlignment.Left
+            mkLabel(t, lbl, UDim2.new(1, -12, 0, 12), UDim2.fromOffset(8, 5), Enum.Font.Code, 9, C.Muted)
+            local v = mkLabel(t, "0", UDim2.new(1, -12, 0, 18), UDim2.fromOffset(8, 18), Enum.Font.GothamBold, 14, acc)
+            local s = mkLabel(t, "", UDim2.new(1, -12, 0, 11), UDim2.fromOffset(8, 37), Enum.Font.Gotham, 8, C.Muted)
             return v, s
         end
         local stBlasts = mkTile("BLASTS", C.Cyan, 1)

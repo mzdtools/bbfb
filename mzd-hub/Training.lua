@@ -7,6 +7,7 @@ return function(ctx)
     local LocalPlayer = ctx.LocalPlayer
     local PlayerGui = ctx.PlayerGui
     local cfg = ctx.cfg
+    local TUNING = ctx.TUNING
     local State = ctx.State
     local Rem = ctx.Rem
     local Mods = ctx.Mods
@@ -16,8 +17,34 @@ return function(ctx)
     local safeCall = ctx.safeCall
     local getRayParams = ctx.getRayParams
     local getOverlapParams = ctx.getOverlapParams
+    local isPosInBlastZone = ctx.isPosInBlastZone
     local getActiveEventReason = ctx.getActiveEventReason
     local isBlastFarmingActive = ctx.isBlastFarmingActive
+
+    -- Shared floor / clearance helpers (used by both TrainingZone TP and safe homeCF resolution)
+    local floorIgnoreBuf = {}
+    local function findSolidFloorY(x, startY, z, char)
+        table.clear(floorIgnoreBuf)
+        if char then table.insert(floorIgnoreBuf, char) end
+        local curY = startY + 45
+        for _ = 1, 8 do
+            local params = getRayParams(floorIgnoreBuf)
+            local hit = Workspace:Raycast(Vector3.new(x, curY, z), Vector3.new(0, -120, 0), params)
+            if not hit then break end
+            if hit.Instance and hit.Instance.CanCollide then return hit.Position.Y end
+            table.insert(floorIgnoreBuf, hit.Instance)
+            curY = hit.Position.Y - 0.05
+        end
+        return nil
+    end
+
+    local function isSpotClear(pos, char)
+        local overlap = getOverlapParams(char)
+        for _, p in ipairs(Workspace:GetPartBoundsInBox(CFrame.new(pos), Vector3.new(2.6, 4.5, 2.6), overlap)) do
+            if p:IsA("BasePart") and p.CanCollide then return false end
+        end
+        return true
+    end
 
     -- ==========================================
     -- 1. BOOK TRAINING (PAUSES DURING TOP EVENTS)
@@ -48,7 +75,6 @@ return function(ctx)
                     or tonumber(data.BrainPower) or tonumber(data.Rate) or tonumber(data.Price)
                     or tonumber(data.Cost) or tonumber(data.Order) or tonumber(data.Tier) or 0
                 if bookId and score > 0 then
-                    -- Only cache permanently when sourced from BookConfig (avoid locking fallback scores)
                     bookScoreCache[bookId] = score
                 end
             end
@@ -212,6 +238,7 @@ return function(ctx)
             bind(Rem.ShowX2Button.OnClientEvent, function()
                 if cfg.AutoBookTrain and not isBlastFarmingActive() then
                     task.wait(0.06)
+                    if not State.alive or not cfg.AutoBookTrain or isBlastFarmingActive() then return end
                     claimX2Multiplier()
                 end
             end, "Training.ShowX2Button")
@@ -241,7 +268,7 @@ return function(ctx)
     do
         local staticTrainingZones = Workspace:FindFirstChild("TrainingZones")
         local activeBonusTrainZone, cachedTrainZoneObj, cachedTrainSafePos = nil, nil, nil
-        local cachedZoneTouchParts, floorIgnoreBuf = {}, {}
+        local cachedZoneTouchParts = {}
 
         local function isBonusTrainingZone(inst)
             if not inst or not inst.Parent then return false end
@@ -266,29 +293,6 @@ return function(ctx)
 
         for _, ch in ipairs(Workspace:GetChildren()) do
             if isBonusTrainingZone(ch) then activeBonusTrainZone = ch; break end
-        end
-
-        local function findSolidFloorY(x, startY, z, char)
-            table.clear(floorIgnoreBuf)
-            if char then table.insert(floorIgnoreBuf, char) end
-            local curY = startY + 45
-            for _ = 1, 8 do
-                local params = getRayParams(floorIgnoreBuf)
-                local hit = Workspace:Raycast(Vector3.new(x, curY, z), Vector3.new(0, -120, 0), params)
-                if not hit then break end
-                if hit.Instance and hit.Instance.CanCollide then return hit.Position.Y end
-                table.insert(floorIgnoreBuf, hit.Instance)
-                curY = hit.Position.Y - 0.05
-            end
-            return nil
-        end
-
-        local function isSpotClear(pos, char)
-            local overlap = getOverlapParams(char)
-            for _, p in ipairs(Workspace:GetPartBoundsInBox(CFrame.new(pos), Vector3.new(2.6, 4.5, 2.6), overlap)) do
-                if p:IsA("BasePart") and p.CanCollide then return false end
-            end
-            return true
         end
 
         local function findSafeSpotInTrainZone(zoneInst, char)
@@ -336,7 +340,7 @@ return function(ctx)
                             cacheZoneTouches(zone)
                         end
                         if cachedTrainSafePos then
-                            if not State.trainReturnCF then
+                            if not State.trainReturnCF and not isPosInBlastZone(hrp.Position, TUNING.BlastZoneReturnMargin) then
                                 local safeRetY = findSolidFloorY(hrp.Position.X, hrp.Position.Y, hrp.Position.Z, char)
                                 if safeRetY and isSpotClear(Vector3.new(hrp.Position.X, safeRetY + 3.5, hrp.Position.Z), char) then
                                     State.trainReturnCF = CFrame.new(hrp.Position.X, safeRetY + 3.5, hrp.Position.Z)
@@ -389,7 +393,7 @@ return function(ctx)
     end
 
     -- ==========================================
-    -- 3. AUTO REBIRTH
+    -- 3. AUTO REBIRTH (PAUSES DURING EVENTS / FLIGHTS / BOSS RUNS)
     -- ==========================================
     local function canRebirthNow()
         local rebirths = tonumber(LocalPlayer:GetAttribute("Rebirths")) or 0
@@ -430,7 +434,11 @@ return function(ctx)
 
     task.spawn(function()
         while State.alive do
-            if cfg.AutoRebirth and canRebirthNow() then
+            if cfg.AutoRebirth
+                and not State.blastInFlight
+                and not State.bossRunActive
+                and getActiveEventReason() == nil
+                and canRebirthNow() then
                 triggerRebirthNow()
                 task.wait(1.5)
             else
@@ -440,7 +448,7 @@ return function(ctx)
     end)
 
     -- ==========================================
-    -- 4. BASE BRAINROTS AUTO-MAX
+    -- 4. BASE BRAINROTS AUTO-MAX & SAFE HOME FALLBACK
     -- ==========================================
     local collectAllBaseCashNow
     do
@@ -449,12 +457,46 @@ return function(ctx)
         local collectingCash = false
         local activeBasesFolder = Workspace:WaitForChild("ActiveBases", 10)
 
+        local function resolveSafeHomeCF(slotModel)
+            if not (slotModel and slotModel.Parent) then return nil end
+            local okP, piv = pcall(function() return slotModel:GetPivot() end)
+            if not (okP and typeof(piv) == "CFrame") then return nil end
+            local center = piv.Position
+            local char = LocalPlayer.Character
+            local offsets = {}
+            for _, radius in ipairs({ 5.0, 8.0, 11.0 }) do
+                for step = 0, 7 do
+                    local ang = (math.pi * 2 / 8) * step
+                    table.insert(offsets, Vector3.new(math.cos(ang) * radius, 0, math.sin(ang) * radius))
+                end
+            end
+            table.insert(offsets, Vector3.zero)
+            for _, off in ipairs(offsets) do
+                local tx, tz = center.X + off.X, center.Z + off.Z
+                local floorY = findSolidFloorY(tx, center.Y, tz, char)
+                if floorY and floorY <= (center.Y + 6) and floorY >= (center.Y - 14) then
+                    local standPos = Vector3.new(tx, floorY + 3.5, tz)
+                    if not isPosInBlastZone(standPos, TUNING.BlastZoneReturnMargin) and isSpotClear(standPos, char) then
+                        return CFrame.new(standPos)
+                    end
+                end
+            end
+            return nil
+        end
+
         local function registerSlotModel(model)
             if not (model and model:IsA("Model")) then return end
             local slotKey = model:GetAttribute("SlotKey")
             if not slotKey then return end
-            if model:GetAttribute("OwnerUserId") == LocalPlayer.UserId then ownedSlotsByKey[slotKey] = model
-            elseif ownedSlotsByKey[slotKey] == model then ownedSlotsByKey[slotKey] = nil end
+            if model:GetAttribute("OwnerUserId") == LocalPlayer.UserId then
+                ownedSlotsByKey[slotKey] = model
+                if not State.homeCF then
+                    local safeHome = resolveSafeHomeCF(model)
+                    if safeHome then State.homeCF = safeHome end
+                end
+            elseif ownedSlotsByKey[slotKey] == model then
+                ownedSlotsByKey[slotKey] = nil
+            end
         end
 
         local function watchSlotModel(d)
@@ -558,6 +600,13 @@ return function(ctx)
 
         task.spawn(function()
             while State.alive do
+                if not State.homeCF then
+                    for _, slotModel in pairs(ownedSlotsByKey) do
+                        local safeHome = resolveSafeHomeCF(slotModel)
+                        if safeHome then State.homeCF = safeHome; break end
+                    end
+                end
+
                 local maxLvl = getBrainrotMaxLevel()
                 local totalPlaced, totalMaxed = 0, 0
                 local cheapestItem, cheapestCost = nil, math.huge

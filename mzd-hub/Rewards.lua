@@ -26,7 +26,8 @@ return function(ctx)
     -- ==========================================
     do
         local goldenAttr = (Mods.WheelConfig and Mods.WheelConfig.GoldenAttribute) or "WheelGolden"
-        local spinDone, spinSucceeded, lastDuration, lastSyncTick = false, false, 1.5, 0
+        local spinDone, spinSucceeded, awaitingSpin, spinSawActive = false, false, false, false
+        local spinsBeforeSpin, lastDuration, lastSyncTick = 0, 1.5, 0
         local wheelNextAt = nil
 
         local function checkGoldenActive()
@@ -47,9 +48,11 @@ return function(ctx)
             State.wheelTimeLeft = tl
             wheelNextAt = tl and (os.clock() + math.max(0, tl)) or nil
             State.wheelSpinning = (s.spinning == true)
-            if s.denied == "nospins" then
+            if s.denied == "nospins" and awaitingSpin then
                 spinDone = true
                 spinSucceeded = false
+                awaitingSpin = false
+                spinSawActive = false
             end
         end
 
@@ -62,15 +65,24 @@ return function(ctx)
 
         local function doOneFastSpin()
             if not Rem.WheelRequestSpin then return end
+            spinsBeforeSpin = State.wheelSpins
             spinDone = false
             spinSucceeded = false
+            spinSawActive = false
+            awaitingSpin = true
             lastDuration = 1.5
             local fired = safeCall("Wheel.RequestSpin", function() Rem.WheelRequestSpin:FireServer(true) end)
-            if not fired then return end
+            if not fired then
+                awaitingSpin = false
+                spinSawActive = false
+                return
+            end
             local t0 = os.clock()
             while State.alive and not spinDone and (os.clock() - t0) < math.max(TUNING.WheelSpinTimeoutBase, lastDuration + 2.5) do
                 task.wait(0.1)
             end
+            awaitingSpin = false
+            spinSawActive = false
             if spinSucceeded then
                 State.wheelTotalSpins += 1
             end
@@ -80,21 +92,35 @@ return function(ctx)
         if Rem.WheelUpdated and Rem.WheelUpdated:IsA("RemoteEvent") then
             bind(Rem.WheelUpdated.OnClientEvent, function(s)
                 applyWheelState(s)
-                if type(s) == "table" and s.spinning == false and s.denied ~= "nospins" then
-                    spinDone = true
-                    spinSucceeded = true
+                if type(s) == "table" and awaitingSpin then
+                    if s.spinning == true then
+                        spinSawActive = true
+                    elseif s.spinning == false and s.denied ~= "nospins" then
+                        local curSpins = tonumber(s.spins)
+                        if spinSawActive or (curSpins ~= nil and curSpins < spinsBeforeSpin) then
+                            spinDone = true
+                            spinSucceeded = true
+                            awaitingSpin = false
+                            spinSawActive = false
+                        end
+                    end
                 end
             end, "Wheel.Updated")
         end
         if Rem.WheelSpinResult and Rem.WheelSpinResult:IsA("RemoteEvent") then
             bind(Rem.WheelSpinResult.OnClientEvent, function(data)
                 if type(data) == "table" then lastDuration = tonumber(data.duration) or 1.5 end
+                if awaitingSpin then spinSawActive = true end
             end, "Wheel.SpinResult")
         end
         if Rem.WheelSpinGranted and Rem.WheelSpinGranted:IsA("RemoteEvent") then
             bind(Rem.WheelSpinGranted.OnClientEvent, function()
-                spinDone = true
-                spinSucceeded = true
+                if awaitingSpin then
+                    spinDone = true
+                    spinSucceeded = true
+                    awaitingSpin = false
+                    spinSawActive = false
+                end
             end, "Wheel.SpinGranted")
         end
         bind(ReplicatedStorage:GetAttributeChangedSignal(goldenAttr), function()
@@ -167,7 +193,6 @@ return function(ctx)
             end, "Rewards.ShowReward")
         end
 
-        local THRESHOLDS = { 300, 900, 1800, 2700, 3600, 5100, 6600, 8400, 9900, 12300, 15000, 19800 }
         local lastDailyTry, ptAttempted = 0, {}
 
         task.spawn(function()
@@ -180,9 +205,8 @@ return function(ctx)
                         fireOrInvoke("Rewards.ClaimDaily", Rem.ClaimDaily)
                     end
                     if Rem.ClaimPlaytime then
-                        -- Tracks uptime from script load; server join time is not exposed here.
                         local elapsed = os.time() - State.startTime
-                        for idx, sec in ipairs(THRESHOLDS) do
+                        for idx, sec in ipairs(TUNING.PlaytimeThresholds) do
                             if elapsed >= sec and (not ptAttempted[idx] or (now - ptAttempted[idx]) > 300) then
                                 ptAttempted[idx] = now
                                 fireOrInvoke("Rewards.ClaimPlaytime", Rem.ClaimPlaytime, idx)
@@ -195,7 +219,6 @@ return function(ctx)
             end
         end)
 
-        -- Dedicated lightweight loop so AutoOniRoll respects its 3s cadence instead of 60s reward tick.
         task.spawn(function()
             while State.alive do
                 if cfg.AutoOniRoll and Rem.OniRoll and (tonumber(LocalPlayer:GetAttribute("LuckyOniRolls")) or 0) > 0 then

@@ -1,7 +1,7 @@
 -- =====================================================================
 --  MzD Hub v3.7 | Core.lua
 --  Services, config, tuning, state, diagnostics, shared ray params,
---  cleanup registry, remotes, modules, LowGFX & event-priority helpers.
+--  BlastZone helpers, cleanup registry, remotes, modules & LowGFX.
 -- =====================================================================
 return function(ctx)
     if not game:IsLoaded() then
@@ -107,6 +107,7 @@ return function(ctx)
         ChargeTimeout = 1.5,
         FlightTimeout = 12,
         BlastZoneCycleWait = 0.25,
+        BlastZoneReturnMargin = 12,
 
         -- Auto Wheel Spin (remote, no TP)
         WheelSyncInterval = 30,
@@ -117,6 +118,20 @@ return function(ctx)
         RewardCheckInterval = 60,
         DailyCheckInterval = 1800,
         OniRollCheckInterval = 3,
+        PlaytimeThresholds = { 300, 900, 1800, 2700, 3600, 5100, 6600, 8400, 9900, 12300, 15000, 19800 },
+
+        -- Event Modifier Tables
+        ModMults = {
+            undead = 10, toxic = 9, lava = 8, volcano = 8, electric = 7.5,
+            hacker = 7, virus = 7, taco = 7, ghost = 5, shadow = 5,
+            rainbow = 4, void = 3, candy = 2.5, diamond = 2, gold = 1.5, golden = 1.5,
+        },
+        IgnoredModTokens = {
+            "boss", "oni", "wheel", "prop", "pet", "brainrot", "book",
+            "drop", "pickup", "part", "wall", "effect", "vfx", "fx", "ball", "fruit",
+            "training", "blastzone",
+        },
+        StrictEventTokens = { "event", "storm", "zone", "mod" },
 
         -- Watchdog / Anti-AFK / UI
         WatchdogInterval = 20,
@@ -168,6 +183,7 @@ return function(ctx)
         forceHardReset = false,
         pendingEventReturn = false,
         lastEventReason = nil,
+        homeCF = nil,
         trainReturnCF = nil,
         eventReturnCF = nil,
         isKicked = false,
@@ -314,10 +330,8 @@ return function(ctx)
         end
     end
 
-    -- Only disables and records connections that weren't already disabled beforehand.
     local function disableAndTrackConn(conn, extraList)
         if not conn or not conn.Disable then return false end
-        local enabled = true
         local okState, stateVal = pcall(function() return conn.Enabled end)
         if okState and stateVal == false then
             return false
@@ -330,6 +344,59 @@ return function(ctx)
         end
         return false
     end
+
+    -- ==========================================
+    -- SHARED BLAST ZONE RESOLUTION & CHECKS
+    -- ==========================================
+    local cachedBlastPart = nil
+    local lastBlastScanTick = 0
+
+    local function getBlastPart()
+        if cachedBlastPart and cachedBlastPart.Parent then return cachedBlastPart end
+        local zones = Workspace:FindFirstChild("Zones")
+        local bz = zones and zones:FindFirstChild("BlastZone")
+        local exact = bz and bz:FindFirstChild("BlastPart")
+        if exact and exact:IsA("BasePart") then
+            cachedBlastPart = exact
+            return exact
+        end
+        local now = os.clock()
+        if lastBlastScanTick > 0 and (now - lastBlastScanTick) < 5 then
+            return nil
+        end
+        lastBlastScanTick = now
+        for _, obj in ipairs(Workspace:GetDescendants()) do
+            if obj:IsA("BasePart") and string.lower(obj.Name) == "blastpart" then
+                cachedBlastPart = obj
+                return obj
+            end
+        end
+        return nil
+    end
+
+    local function isPosInBlastZone(pos, margin)
+        if typeof(pos) ~= "Vector3" then return false end
+        local bp = getBlastPart()
+        if not bp then return false end
+        local pad = margin or TUNING.BlastZoneReturnMargin
+        local rel = bp.CFrame:PointToObjectSpace(pos)
+        local half = bp.Size * 0.5
+        return math.abs(rel.X) <= (half.X + pad)
+            and math.abs(rel.Z) <= (half.Z + pad)
+            and math.abs(rel.Y) <= (half.Y + 30)
+    end
+
+    local function isPlayerInBlastZone(posOverride)
+        if LocalPlayer:GetAttribute("InBlastZone") == true then return true end
+        if posOverride then return isPosInBlastZone(posOverride, TUNING.BlastZoneReturnMargin) end
+        local char = LocalPlayer.Character
+        local hrp = char and char:FindFirstChild("HumanoidRootPart")
+        return (hrp ~= nil) and isPosInBlastZone(hrp.Position, TUNING.BlastZoneReturnMargin)
+    end
+
+    onCleanup(function()
+        cachedBlastPart = nil
+    end)
 
     -- ==========================================
     -- REMOTES & MODULES
@@ -444,7 +511,6 @@ return function(ctx)
         tryRequire("ModifierConfig", SharedConfig, "ModifierConfig", false)
     end
 
-    -- Now Rem & Mods are populated, run real startup diagnostics.
     local function runStartupDiagnostics(requiredRemotes, requiredMods)
         local missingRem, missingMod = {}, {}
         for _, name in ipairs(requiredRemotes or {}) do
@@ -554,7 +620,6 @@ return function(ctx)
         end)
     end
 
-    -- Registered immediately so even partial startup failures can clean up completely.
     local cleanupRan = false
     local function cleanupAll(setPaused)
         if cleanupRan then return end
@@ -618,7 +683,7 @@ return function(ctx)
         return (ok and type(t) == "number") and t or os.time()
     end
 
-    local modTracker = { name = nil, mult = 0, endsAt = 0 }
+    local modTracker = { name = nil, mult = 0, endsAt = 0, source = nil, sourceInst = nil }
 
     local function isBossActive()
         return ReplicatedStorage:GetAttribute("BossActive") == true
@@ -703,6 +768,9 @@ return function(ctx)
     ctx.formatDiagnostics = formatDiagnostics
     ctx.getRayParams = getRayParams
     ctx.getOverlapParams = getOverlapParams
+    ctx.getBlastPart = getBlastPart
+    ctx.isPosInBlastZone = isPosInBlastZone
+    ctx.isPlayerInBlastZone = isPlayerInBlastZone
     ctx.writeWatchdog = writeWatchdog
     ctx.applyLowGFX = applyLowGFX
     ctx.fmtNum = fmtNum

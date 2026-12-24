@@ -18,6 +18,8 @@ return function(ctx)
     local onCleanup = ctx.onCleanup
     local safeCall = ctx.safeCall
     local getRayParams = ctx.getRayParams
+    local isPosInBlastZone = ctx.isPosInBlastZone
+    local isPlayerInBlastZone = ctx.isPlayerInBlastZone
     local getServerNow = ctx.getServerNow
     local isBossActive = ctx.isBossActive
     local isLuckyOniActive = ctx.isLuckyOniActive
@@ -47,16 +49,27 @@ return function(ctx)
         bossGround.preferredDir = nil
     end
 
-    onCleanup(stopBossGround)
+    onCleanup(function()
+        stopBossGround()
+        modTracker.sourceInst = nil
+    end)
 
     local function engageEventMode(reason)
         if not reason then return end
         if not State.pendingEventReturn then
             State.pendingEventReturn = true
             if not State.eventReturnCF then
-                local char = LocalPlayer.Character
-                local hrp = char and char:FindFirstChild("HumanoidRootPart")
-                State.eventReturnCF = State.trainReturnCF or (hrp and hrp.CFrame) or nil
+                if State.trainReturnCF and not isPosInBlastZone(State.trainReturnCF.Position, TUNING.BlastZoneReturnMargin) then
+                    State.eventReturnCF = State.trainReturnCF
+                else
+                    local char = LocalPlayer.Character
+                    local hrp = char and char:FindFirstChild("HumanoidRootPart")
+                    if hrp and not isPlayerInBlastZone(hrp.Position) then
+                        State.eventReturnCF = hrp.CFrame
+                    else
+                        State.eventReturnCF = State.homeCF
+                    end
+                end
             end
             State.trainReturnCF = nil
             local char = LocalPlayer.Character
@@ -107,7 +120,6 @@ return function(ctx)
         return desiredFlatDir, true, true
     end
 
-    -- Unified ground-ball picker shared by Heartbeat magnet and BlastBoss sweep loop.
     local function pickNextGroundBall(myPos, maxRange, forwardDir)
         local now = os.clock()
         local bestBall, bestDist = nil, maxRange or math.huge
@@ -132,7 +144,8 @@ return function(ctx)
     local function stepBossGroundMagnet()
         if not bossGround.active then return end
         if not (cfg.BossBallMagnet and cfg.BossStepAssist) then return end
-        if State.blastInFlight then return end
+        -- Yield completely to runBackCollectingBossBalls (wall-avoid + slope Y-correction)
+        if State.bossRunActive or State.blastInFlight then return end
         if not isBossActive() then return end
 
         local now = os.clock()
@@ -143,19 +156,15 @@ return function(ctx)
         if not hrp then return end
 
         local myPos = hrp.Position
-        local forwardDir = nil
-        if not State.bossRunActive then
-            local runDir = bossGround.preferredDir
-            if not runDir or runDir.Magnitude < 0.01 then
-                local vel = hrp.AssemblyLinearVelocity
-                local flatVel = Vector3.new(vel.X, 0, vel.Z)
-                runDir = flatVel.Magnitude > 5 and flatVel.Unit or Vector3.new(hrp.CFrame.LookVector.X, 0, hrp.CFrame.LookVector.Z)
-                runDir = (runDir.Magnitude > 0.01) and runDir.Unit or Vector3.new(0, 0, -1)
-            end
-            forwardDir = runDir
+        local runDir = bossGround.preferredDir
+        if not runDir or runDir.Magnitude < 0.01 then
+            local vel = hrp.AssemblyLinearVelocity
+            local flatVel = Vector3.new(vel.X, 0, vel.Z)
+            runDir = flatVel.Magnitude > 5 and flatVel.Unit or Vector3.new(hrp.CFrame.LookVector.X, 0, hrp.CFrame.LookVector.Z)
+            runDir = (runDir.Magnitude > 0.01) and runDir.Unit or Vector3.new(0, 0, -1)
         end
 
-        local bestBall = pickNextGroundBall(myPos, TUNING.BossBallDetectRange, forwardDir)
+        local bestBall = pickNextGroundBall(myPos, TUNING.BossBallDetectRange, runDir)
         if bestBall then
             local delta = bestBall.pos - myPos
             local flat = Vector3.new(delta.X, 0, delta.Z)
@@ -176,7 +185,6 @@ return function(ctx)
         stepBossGroundMagnet()
     end, "Events.BossGroundMagnet")
 
-    -- Boss ground/air listeners
     if Rem.ChasePropsSpawn and Rem.ChasePropsSpawn:IsA("RemoteEvent") then
         bind(Rem.ChasePropsSpawn.OnClientEvent, function(runId, propList)
             stopBossGround()
@@ -224,7 +232,6 @@ return function(ctx)
         end, "Events.BossFlightHit")
     end
 
-    -- LuckyOni air fruit listeners (defensive for multiple payload shapes, no double-count)
     do
         local function extractFruitPositions(a, b)
             local list = (type(b) == "table" and #b > 0) and b or ((type(a) == "table") and a or nil)
@@ -262,31 +269,33 @@ return function(ctx)
         end
     end
 
-    -- Modifier Events tracker (Remotes.Events + filtered Workspace child heuristics)
     do
-        local MOD_MULTS = {
-            undead = 10, toxic = 9, lava = 8, volcano = 8, electric = 7.5,
-            hacker = 7, virus = 7, taco = 7, ghost = 5, shadow = 5,
-            rainbow = 4, void = 3, candy = 2.5, diamond = 2, gold = 1.5, golden = 1.5,
-        }
-        local IGNORED_NAME_TOKENS = {
-            "boss", "oni", "wheel", "prop", "pet", "brainrot", "book",
-            "drop", "pickup", "part", "wall", "effect", "vfx", "fx", "ball", "fruit",
-        }
+        local function clearModTracker()
+            modTracker.name = nil
+            modTracker.mult = 0
+            modTracker.endsAt = 0
+            modTracker.source = nil
+            modTracker.sourceInst = nil
+        end
+
+        local function isModTrackerActive(now)
+            return modTracker.name ~= nil and (modTracker.endsAt == 0 or modTracker.endsAt > now)
+        end
+
         local function resolveModInfo(str, strictEventName)
             if type(str) ~= "string" then return nil, 0 end
             local ls = string.lower(str)
-            for _, tok in ipairs(IGNORED_NAME_TOKENS) do
+            for _, tok in ipairs(TUNING.IgnoredModTokens) do
                 if string.find(ls, tok, 1, true) then return nil, 0 end
             end
             if strictEventName then
-                local hasHint = string.find(ls, "event", 1, true)
-                    or string.find(ls, "storm", 1, true)
-                    or string.find(ls, "zone", 1, true)
-                    or string.find(ls, "mod", 1, true)
+                local hasHint = false
+                for _, tok in ipairs(TUNING.StrictEventTokens) do
+                    if string.find(ls, tok, 1, true) then hasHint = true; break end
+                end
                 if not hasHint then return nil, 0 end
             end
-            for key, mult in pairs(MOD_MULTS) do
+            for key, mult in pairs(TUNING.ModMults) do
                 if string.find(ls, key, 1, true) then
                     return key:sub(1, 1):upper() .. key:sub(2), mult
                 end
@@ -325,9 +334,15 @@ return function(ctx)
             end
             for _, a in ipairs(args) do scan(a, 0) end
             if foundName then
-                modTracker.name = foundName
-                modTracker.mult = foundMult
-                modTracker.endsAt = (endsAt > 0) and endsAt or (now + 300)
+                local curActive = isModTrackerActive(now)
+                local sameMod = curActive and string.lower(tostring(modTracker.name)) == string.lower(foundName)
+                if (not curActive) or sameMod or foundMult >= (tonumber(modTracker.mult) or 0) then
+                    modTracker.name = foundName
+                    modTracker.mult = foundMult
+                    modTracker.endsAt = (endsAt > 0) and endsAt or (now + 300)
+                    modTracker.source = "remote"
+                    modTracker.sourceInst = nil
+                end
             end
         end
 
@@ -337,7 +352,7 @@ return function(ctx)
             bind(Rem.EvEnded.OnClientEvent, function(...)
                 local a = { ... }
                 if #a == 0 or (type(a[1]) == "string" and modTracker.name and string.find(string.lower(a[1]), string.lower(modTracker.name), 1, true)) then
-                    modTracker.name = nil; modTracker.mult = 0; modTracker.endsAt = 0
+                    clearModTracker()
                 end
             end, "Events.EvEnded")
         end
@@ -345,12 +360,24 @@ return function(ctx)
             if ch:IsA("Model") or ch:IsA("Folder") then
                 local n, m = resolveModInfo(ch.Name, true)
                 if n and m >= (tonumber(cfg.ModifierMinMult) or 7) then
-                    modTracker.name = n
-                    modTracker.mult = m
-                    modTracker.endsAt = getServerNow() + 300
+                    local now = getServerNow()
+                    local curActive = isModTrackerActive(now)
+                    local curMult = tonumber(modTracker.mult) or 0
+                    if (not curActive) or (modTracker.source ~= "remote" and m >= curMult) or m > curMult then
+                        modTracker.name = n
+                        modTracker.mult = m
+                        modTracker.endsAt = now + 300
+                        modTracker.source = "workspace"
+                        modTracker.sourceInst = ch
+                    end
                 end
             end
         end, "Events.WorkspaceChildAdded")
+        bind(Workspace.ChildRemoved, function(ch)
+            if modTracker.sourceInst and ch == modTracker.sourceInst then
+                clearModTracker()
+            end
+        end, "Events.WorkspaceChildRemoved")
         if Rem.EvRequestSync and Rem.EvRequestSync:IsA("RemoteEvent") then
             task.defer(function()
                 safeCall("Events.RequestSync", function() Rem.EvRequestSync:FireServer() end)

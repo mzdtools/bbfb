@@ -17,6 +17,8 @@ return function(ctx)
     local disableAndTrackConn = ctx.disableAndTrackConn
     local safeCall = ctx.safeCall
     local getRayParams = ctx.getRayParams
+    local getBlastPart = ctx.getBlastPart
+    local isPosInBlastZone = ctx.isPosInBlastZone
     local getServerNow = ctx.getServerNow
     local isBossActive = ctx.isBossActive
     local getActiveEventReason = ctx.getActiveEventReason
@@ -33,7 +35,6 @@ return function(ctx)
     local pickNextGroundBall = ctx.pickNextGroundBall
 
     local ringSteer = { rings = {}, spawnTime = 0, autoDir = 0, prevSide = nil, prevClock = 0, smoothLatVel = 0 }
-    local cachedBlastPart = nil
 
     local function hasPendingIn(tbl)
         for _, item in pairs(tbl) do
@@ -48,6 +49,20 @@ return function(ctx)
         return hasPendingIn(ringSteer.rings)
             or (cfg.BossBallMagnet and hasPendingIn(bossAir.balls))
             or (cfg.AutoOniEvent and hasPendingIn(oniAir.fruits))
+    end
+
+    local function pickClosestAhead(tbl, curPos, fwd)
+        local bestTarget, bestFwd = nil, math.huge
+        for _, item in pairs(tbl) do
+            if type(item) == "table" and not item.consumed and item.Position then
+                local fd = (item.Position - curPos):Dot(fwd)
+                if fd > 1 and fd < bestFwd then
+                    bestFwd = fd
+                    bestTarget = item
+                end
+            end
+        end
+        return bestTarget
     end
 
     if Rem.RingsSpawn and Rem.RingsSpawn:IsA("RemoteEvent") then
@@ -94,7 +109,6 @@ return function(ctx)
                 if Hooks.origGetSteerDir then Mods.RingsBar.GetSteerDir = Hooks.origGetSteerDir end
                 if Hooks.origUpdateBar then Mods.RingsBar.UpdateBar = Hooks.origUpdateBar end
             end
-            cachedBlastPart = nil
         end)
 
         Mods.RingsBar.GetSteerDir = function()
@@ -111,30 +125,10 @@ return function(ctx)
                 local rightVec = fwd:Cross(Vector3.new(0, 1, 0))
                 rightVec = (rightVec.Magnitude > 0.01) and rightVec.Unit or Vector3.new(-1, 0, 0)
 
-                local bestTarget, bestFwd = nil, math.huge
-                -- Priority: LuckyOni fruit (during Oni event) or closest ring/boss ball
-                if cfg.AutoOniEvent then
-                    for _, f in pairs(oniAir.fruits) do
-                        if not f.consumed then
-                            local fd = (f.Position - curPos):Dot(fwd)
-                            if fd > 1 and fd < bestFwd then bestFwd = fd; bestTarget = f end
-                        end
-                    end
-                end
-                for _, r in pairs(ringSteer.rings) do
-                    if not r.consumed then
-                        local fd = (r.Position - curPos):Dot(fwd)
-                        if fd > 1 and fd < bestFwd then bestFwd = fd; bestTarget = r end
-                    end
-                end
-                if cfg.BossBallMagnet then
-                    for _, b in pairs(bossAir.balls) do
-                        if not b.consumed then
-                            local fd = (b.Position - curPos):Dot(fwd)
-                            if fd > 1 and fd < bestFwd then bestFwd = fd; bestTarget = b end
-                        end
-                    end
-                end
+                -- Strict priority: LuckyOni fruit > Boss air ball > regular ring
+                local bestTarget = (cfg.AutoOniEvent and pickClosestAhead(oniAir.fruits, curPos, fwd))
+                    or (cfg.BossBallMagnet and pickClosestAhead(bossAir.balls, curPos, fwd))
+                    or pickClosestAhead(ringSteer.rings, curPos, fwd)
 
                 if bestTarget then
                     local targetPos = bestTarget.Position
@@ -165,20 +159,6 @@ return function(ctx)
             end
             if Hooks.origUpdateBar then return Hooks.origUpdateBar(curPos, launchForward, extra) end
         end
-    else
-        onCleanup(function() cachedBlastPart = nil end)
-    end
-
-    local function getBlastPart()
-        if cachedBlastPart and cachedBlastPart.Parent then return cachedBlastPart end
-        local zones = Workspace:FindFirstChild("Zones")
-        local bz = zones and zones:FindFirstChild("BlastZone")
-        local exact = bz and bz:FindFirstChild("BlastPart")
-        if exact and exact:IsA("BasePart") then cachedBlastPart = exact; return exact end
-        for _, obj in ipairs(Workspace:GetDescendants()) do
-            if obj:IsA("BasePart") and string.lower(obj.Name) == "blastpart" then cachedBlastPart = obj; return obj end
-        end
-        return nil
     end
 
     local slopeIgnoreBuf = {}
@@ -192,6 +172,14 @@ return function(ctx)
         local h = extraHeight or 4.5
         if hit then return CFrame.new(hit.Position + Vector3.new(0, h, 0)) end
         return CFrame.new(targetPos + Vector3.new(0, h + 2, 0))
+    end
+
+    local function enterBlastZone(char, hrp, hum, zonePart, extraHeight, touchTag, waitSec)
+        if hum then hum.Sit = false; hum.PlatformStand = false end
+        hrp.AssemblyLinearVelocity = Vector3.zero
+        hrp.CFrame = getSafeSlopeCFrame(zonePart.Position, char, extraHeight or 5.5)
+        if firetouchinterest then safeCall(touchTag or "Blast.TouchEnter", firetouchinterest, hrp, zonePart, 0) end
+        if waitSec and waitSec > 0 then task.wait(waitSec) end
     end
 
     local function cycleOutAndBackInZone()
@@ -218,10 +206,7 @@ return function(ctx)
             end
         end
         if State.alive and LocalPlayer:GetAttribute("InBlastZone") ~= true then
-            hrp.AssemblyLinearVelocity = Vector3.zero
-            hrp.CFrame = getSafeSlopeCFrame(zonePart.Position, char, 5.5)
-            if firetouchinterest then safeCall("Blast.TouchEnter", firetouchinterest, hrp, zonePart, 0) end
-            task.wait(0.15)
+            enterBlastZone(char, hrp, hum, zonePart, 5.5, "Blast.TouchEnter", 0.15)
         end
     end
 
@@ -232,11 +217,7 @@ return function(ctx)
         local hum = char and char:FindFirstChildOfClass("Humanoid")
         local zonePart = getBlastPart()
         if hrp and zonePart then
-            if hum then hum.Sit = false; hum.PlatformStand = false end
-            hrp.AssemblyLinearVelocity = Vector3.zero
-            hrp.CFrame = getSafeSlopeCFrame(zonePart.Position, char, 5.5)
-            if firetouchinterest then safeCall("Blast.TouchEnsure", firetouchinterest, hrp, zonePart, 0) end
-            task.wait(0.2)
+            enterBlastZone(char, hrp, hum, zonePart, 5.5, "Blast.TouchEnsure", 0.2)
         end
         return LocalPlayer:GetAttribute("InBlastZone") == true
     end
@@ -292,7 +273,6 @@ return function(ctx)
                 hum:MoveTo(moveDest); lastMoveToT = now; lastTargetPos = moveDest
             end
 
-            -- Shared cooldown with stepBossGroundMagnet + slope Y-correction
             if cfg.BossStepAssist and not dodged and (now - bossGround.lastStepTick) >= TUNING.BossNudgeInterval then
                 local stepLen = math.min(TUNING.BossNudgeStep, dist)
                 if not (cfg.BossAvoidWalls and rayCheckWall(myPos, moveDir, stepLen + 3, char)) then
@@ -345,7 +325,6 @@ return function(ctx)
         return isInventoryFull()
     end
 
-    -- Cutscene skip (DropPlay does not touch BlastClient during active Boss run)
     local function cleanupDropUI(isBlast)
         safeCall("Blast.SetDropOpen", function() LocalPlayer:SetAttribute("DropOpen", false) end)
         local hud = PlayerGui:FindFirstChild("HUD")
@@ -392,6 +371,7 @@ return function(ctx)
                 return
             end
             task.wait(TUNING.RevealSkipDelay)
+            if not State.alive then return end
             safeCall("Blast.DropComplete", function() outRemote:FireServer() end)
             cleanupDropUI(isBlast)
             if isBlast and capturedSeq == State.activeFlightSeq then
@@ -420,6 +400,7 @@ return function(ctx)
             end
             State.chaseSkips += 1
             task.wait(0.08)
+            if not State.alive then return end
             local char = LocalPlayer.Character
             local hrp = char and char:FindFirstChild("HumanoidRootPart")
             local hum = char and char:FindFirstChildOfClass("Humanoid")
@@ -438,7 +419,6 @@ return function(ctx)
         end, "Blast.PlayerRestore")
     end
 
-    -- Gate nonce acceptance to active charge-wait windows so late nonces from timed-out charges are ignored.
     local latestNonce = nil
     local chargeWaiting = false
     if Rem.BlastChargeStarted then
@@ -505,8 +485,9 @@ return function(ctx)
                             safeCall("Blast.FireBlast", function()
                                 Rem.FireBlast:FireServer(cfg.BlastAccuracy, getCapToSend(), fireNonce)
                             end)
+                            -- Keep waiting until landing/reveal/timeout even if the event ends mid-flight
                             local fdl = os.clock() + TUNING.FlightTimeout
-                            while State.alive and State.blastInFlight and State.activeFlightSeq == mySeq and os.clock() < fdl and isBlastFarmingActive() do
+                            while State.alive and State.blastInFlight and State.activeFlightSeq == mySeq and os.clock() < fdl do
                                 task.wait(0.1)
                             end
                             if State.activeFlightSeq == mySeq then State.blastInFlight = false end
@@ -521,15 +502,18 @@ return function(ctx)
             else
                 if State.pendingEventReturn and not State.blastInFlight and not State.bossRunActive then
                     State.pendingEventReturn = false; State.lastEventReason = nil
-                    if cfg.ReturnAfterEvent and State.eventReturnCF and not cfg.AutoBlast then
+                    local returnCF = (State.eventReturnCF and not isPosInBlastZone(State.eventReturnCF.Position, TUNING.BlastZoneReturnMargin))
+                        and State.eventReturnCF or State.homeCF
+                    if cfg.ReturnAfterEvent and returnCF and not cfg.AutoBlast then
                         local char = LocalPlayer.Character
                         local hrp = char and char:FindFirstChild("HumanoidRootPart")
                         local hum = char and char:FindFirstChildOfClass("Humanoid")
                         if hrp then
+                            hrp.Anchored = false
                             if hum then hum.Sit = false; hum.PlatformStand = false end
                             local _, yaw, _ = hrp.CFrame:ToOrientation()
                             hrp.AssemblyLinearVelocity = Vector3.zero
-                            hrp.CFrame = CFrame.new(State.eventReturnCF.Position) * CFrame.Angles(0, yaw, 0)
+                            hrp.CFrame = CFrame.new(returnCF.Position) * CFrame.Angles(0, yaw, 0)
                         end
                     end
                     State.eventReturnCF = nil; State.lastSyncedBook = nil
