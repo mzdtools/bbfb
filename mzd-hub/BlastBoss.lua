@@ -1,6 +1,7 @@
 -- =====================================================================
 --  MzD Hub v3.7 | BlastBoss.lua
---  Auto Blast, RingsBar steering hook, Boss ground sweep & cutscene skip.
+--  Auto Blast, RingsBar steering hook, Boss forward-only sweep with
+--  WalkSpeed boost + hover offset + hazard avoid, and cutscene skip.
 -- =====================================================================
 return function(ctx)
     local Workspace = ctx.Workspace
@@ -34,6 +35,7 @@ return function(ctx)
     local rayCheckWall = ctx.rayCheckWall
     local findAvoidDir = ctx.findAvoidDir
     local pickNextGroundBall = ctx.pickNextGroundBall
+    local computeTrackDir = ctx.computeTrackDir
 
     local ringSteer = { rings = {}, spawnTime = 0, autoDir = 0, prevSide = nil, prevClock = 0, smoothLatVel = 0 }
 
@@ -128,7 +130,6 @@ return function(ctx)
 
                 local bestTarget = nil
                 if cfg.AirTargetClosestFirst then
-                    -- Optioneel: altijd dichtstbijzijnde actieve target vooruit kiezen
                     local bestFwd = math.huge
                     if cfg.AutoOniEvent then
                         bestTarget, bestFwd = pickClosestAhead(oniAir.fruits, curPos, fwd, bestFwd)
@@ -140,7 +141,6 @@ return function(ctx)
                     local rCand = pickClosestAhead(ringSteer.rings, curPos, fwd, bestFwd)
                     if rCand then bestTarget = rCand end
                 else
-                    -- Standaard: strikte prioriteit LuckyOni fruit > Boss air ball > regular ring
                     bestTarget = (cfg.AutoOniEvent and pickClosestAhead(oniAir.fruits, curPos, fwd))
                         or (cfg.BossBallMagnet and pickClosestAhead(bossAir.balls, curPos, fwd))
                         or pickClosestAhead(ringSteer.rings, curPos, fwd)
@@ -246,6 +246,10 @@ return function(ctx)
         local lastTargetPos = nil
         local lastPos = nil
         local wasDodging = false
+        local savedWS = nil
+        local lastGroundY = nil
+        local hoverOffset = tonumber(TUNING.BossHoverOffset) or 5
+        local targetWS = tonumber(TUNING.BossTargetWS) or 100
 
         State.bossRunActive = true
         State.bossRuns += 1
@@ -263,15 +267,38 @@ return function(ctx)
                 if hum.Sit then hum.Sit = false end
                 if hum.PlatformStand then hum.PlatformStand = false end
 
+                if savedWS == nil and hum.WalkSpeed > 0 then savedWS = hum.WalkSpeed end
+                if math.abs(hum.WalkSpeed - targetWS) > 0.5 then hum.WalkSpeed = targetWS end
+
                 local myPos = hrp.Position
-                local targetBall = pickNextGroundBall(myPos, math.huge, nil)
+                local trackDir = bossGround.trackDir or (computeTrackDir and computeTrackDir(myPos))
+                if not trackDir then
+                    local lv = Vector3.new(hrp.CFrame.LookVector.X, 0, hrp.CFrame.LookVector.Z)
+                    trackDir = (lv.Magnitude > 0.01) and lv.Unit or Vector3.new(0, 0, -1)
+                end
+
+                if hoverOffset > 0 and lastGroundY then
+                    local hipOff = math.max(2.0, hum.HipHeight) + (hrp.Size.Y * 0.5)
+                    local targetY = lastGroundY + hipOff + hoverOffset
+                    if hrp.Position.Y < (targetY - 1.2) then
+                        hrp.CFrame = CFrame.new(hrp.Position.X, targetY, hrp.Position.Z) * hrp.CFrame.Rotation
+                    end
+                    local curV = hrp.AssemblyLinearVelocity
+                    if curV.Y < 0 then
+                        hrp.AssemblyLinearVelocity = Vector3.new(curV.X, 0, curV.Z)
+                    end
+                end
+
+                local targetBall = pickNextGroundBall(myPos, math.huge, trackDir)
                 if not targetBall then break end
 
                 local flatToBall = Vector3.new(targetBall.pos.X - myPos.X, 0, targetBall.pos.Z - myPos.Z)
                 local dist = flatToBall.Magnitude
-                if dist <= 0.5 then targetBall.visitedAt = os.clock(); task.wait(0.04); continue end
+                if dist <= 0.5 then targetBall.visitedAt = os.clock(); task.wait(0.03); continue end
 
                 local desiredDir = flatToBall.Unit
+                if desiredDir:Dot(trackDir) < 0.1 then desiredDir = trackDir end
+
                 local moveDir, dodged, needJump = desiredDir, false, false
                 if cfg.BossAvoidWalls then
                     moveDir, dodged, needJump = findAvoidDir(myPos, desiredDir, TUNING.BossWallRayDist, char)
@@ -282,25 +309,27 @@ return function(ctx)
 
                 bossGround.preferredDir = moveDir
                 local now = os.clock()
-                local moveDest = dodged
-                    and Vector3.new(myPos.X + moveDir.X * 18, myPos.Y, myPos.Z + moveDir.Z * 18)
-                    or Vector3.new(targetBall.pos.X, myPos.Y, targetBall.pos.Z)
+                local moveDest = Vector3.new(myPos.X + moveDir.X * 22, myPos.Y, myPos.Z + moveDir.Z * 22)
 
                 if dodged or (now - lastMoveToT) >= TUNING.BossMoveToRefresh or not lastTargetPos or (moveDest - lastTargetPos).Magnitude > 4 then
                     hum:MoveTo(moveDest); lastMoveToT = now; lastTargetPos = moveDest
                 end
 
-                if cfg.BossStepAssist and not dodged and (now - bossGround.lastStepTick) >= TUNING.BossNudgeInterval then
+                -- Altijd doorsteppen (ook bij dodged) met helling- en hover-Y-correctie
+                if cfg.BossStepAssist and (now - bossGround.lastStepTick) >= TUNING.BossNudgeInterval then
                     local stepLen = math.min(TUNING.BossNudgeStep, dist)
-                    if not (cfg.BossAvoidWalls and rayCheckWall(myPos, moveDir, stepLen + 3, char)) then
-                        local nextX = myPos.X + moveDir.X * stepLen
-                        local nextZ = myPos.Z + moveDir.Z * stepLen
-                        local fParams = getRayParams(char)
-                        local groundHit = Workspace:Raycast(Vector3.new(nextX, myPos.Y + 8, nextZ), Vector3.new(0, -24, 0), fParams)
-                        if groundHit then
-                            local safeY = math.clamp(groundHit.Position.Y + 3, myPos.Y - 6, myPos.Y + 6)
-                            hrp.CFrame = CFrame.new(nextX, safeY, nextZ) * hrp.CFrame.Rotation
-                            bossGround.lastStepTick = now
+                    local nextX = myPos.X + moveDir.X * stepLen
+                    local nextZ = myPos.Z + moveDir.Z * stepLen
+                    local fParams = getRayParams(char)
+                    local hipOff = math.max(2.0, hum.HipHeight) + (hrp.Size.Y * 0.5)
+                    local groundHit = Workspace:Raycast(Vector3.new(nextX, myPos.Y + 12, nextZ), Vector3.new(0, -40, 0), fParams)
+                    if groundHit then
+                        lastGroundY = groundHit.Position.Y
+                        local safeY = math.clamp(groundHit.Position.Y + hipOff + hoverOffset, myPos.Y - 10, myPos.Y + 26)
+                        hrp.CFrame = CFrame.new(nextX, safeY, nextZ) * hrp.CFrame.Rotation
+                        bossGround.lastStepTick = now
+                        if dist <= math.max(stepLen, TUNING.BossBallTouchRadius) then
+                            targetBall.visitedAt = now
                         end
                     end
                 end
@@ -328,6 +357,7 @@ return function(ctx)
             local char = LocalPlayer.Character
             local hum = char and char:FindFirstChildOfClass("Humanoid")
             local hrp = char and char:FindFirstChild("HumanoidRootPart")
+            if hum and savedWS and savedWS > 0 then hum.WalkSpeed = savedWS end
             if hum and hrp and not isBlastFarmingActive() then hum:MoveTo(hrp.Position) end
         end)
     end
@@ -521,7 +551,6 @@ return function(ctx)
                                 safeCall("Blast.FireBlast", function()
                                     Rem.FireBlast:FireServer(cfg.BlastAccuracy, getCapToSend(), fireNonce)
                                 end)
-                                -- Keep waiting until landing/reveal/timeout even if the event ends mid-flight
                                 local fdl = os.clock() + TUNING.FlightTimeout
                                 while State.alive and State.blastInFlight and State.activeFlightSeq == mySeq and os.clock() < fdl do
                                     task.wait(0.1)
