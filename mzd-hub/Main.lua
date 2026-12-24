@@ -20,7 +20,7 @@ local function loadModuleSource(fileName)
         return readfile(localPath)
     end
     if REMOTE_BASE_URL and game.HttpGet then
-        return game:HttpGet(REMOTE_BASE_URL .. "/" .. fileName)
+        return game:HttpGet(REMOTE_BASE_URL .. "/" .. fileName .. "?t=" .. tostring(os.time()))
     end
     error("[MzD] Could not load module: " .. fileName .. " (not found locally and REMOTE_BASE_URL is nil)")
 end
