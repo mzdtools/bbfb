@@ -51,8 +51,8 @@ return function(ctx)
             or (cfg.AutoOniEvent and hasPendingIn(oniAir.fruits))
     end
 
-    local function pickClosestAhead(tbl, curPos, fwd)
-        local bestTarget, bestFwd = nil, math.huge
+    local function pickClosestAhead(tbl, curPos, fwd, bestFwdLimit)
+        local bestTarget, bestFwd = nil, bestFwdLimit or math.huge
         for _, item in pairs(tbl) do
             if type(item) == "table" and not item.consumed and item.Position then
                 local fd = (item.Position - curPos):Dot(fwd)
@@ -62,7 +62,7 @@ return function(ctx)
                 end
             end
         end
-        return bestTarget
+        return bestTarget, bestFwd
     end
 
     if Rem.RingsSpawn and Rem.RingsSpawn:IsA("RemoteEvent") then
@@ -125,10 +125,25 @@ return function(ctx)
                 local rightVec = fwd:Cross(Vector3.new(0, 1, 0))
                 rightVec = (rightVec.Magnitude > 0.01) and rightVec.Unit or Vector3.new(-1, 0, 0)
 
-                -- Strict priority: LuckyOni fruit > Boss air ball > regular ring
-                local bestTarget = (cfg.AutoOniEvent and pickClosestAhead(oniAir.fruits, curPos, fwd))
-                    or (cfg.BossBallMagnet and pickClosestAhead(bossAir.balls, curPos, fwd))
-                    or pickClosestAhead(ringSteer.rings, curPos, fwd)
+                local bestTarget = nil
+                if cfg.AirTargetClosestFirst then
+                    -- Optioneel: altijd dichtstbijzijnde actieve target vooruit kiezen
+                    local bestFwd = math.huge
+                    if cfg.AutoOniEvent then
+                        bestTarget, bestFwd = pickClosestAhead(oniAir.fruits, curPos, fwd, bestFwd)
+                    end
+                    if cfg.BossBallMagnet then
+                        local cand, candFwd = pickClosestAhead(bossAir.balls, curPos, fwd, bestFwd)
+                        if cand then bestTarget, bestFwd = cand, candFwd end
+                    end
+                    local rCand = pickClosestAhead(ringSteer.rings, curPos, fwd, bestFwd)
+                    if rCand then bestTarget = rCand end
+                else
+                    -- Standaard: strikte prioriteit LuckyOni fruit > Boss air ball > regular ring
+                    bestTarget = (cfg.AutoOniEvent and pickClosestAhead(oniAir.fruits, curPos, fwd))
+                        or (cfg.BossBallMagnet and pickClosestAhead(bossAir.balls, curPos, fwd))
+                        or pickClosestAhead(ringSteer.rings, curPos, fwd)
+                end
 
                 if bestTarget then
                     local targetPos = bestTarget.Position
@@ -362,11 +377,19 @@ return function(ctx)
                 ringSteer.rings = {}; bossAir.balls = {}; oniAir.fruits = {}; ringSteer.autoDir = 0
             end
             if not cfg.SkipAllCutscenes then
-                if isBlast and capturedSeq == State.activeFlightSeq then
-                    State.blastInFlight = false; State.needsZoneReset = true; State.forceHardReset = false
-                end
                 for _, conn in ipairs(disabledConns) do
                     if conn.Function then task.spawn(conn.Function, data, ...) end
+                end
+                if isBlast then
+                    task.wait(0.2)
+                    local t0 = os.clock()
+                    while State.alive and LocalPlayer:GetAttribute("DropOpen") == true
+                        and capturedSeq == State.activeFlightSeq and (os.clock() - t0) < 10 do
+                        task.wait(0.15)
+                    end
+                    if capturedSeq == State.activeFlightSeq then
+                        State.blastInFlight = false; State.needsZoneReset = true; State.forceHardReset = false
+                    end
                 end
                 return
             end

@@ -73,6 +73,7 @@ return function(ctx)
         BossBallMagnet = true,
         BossStepAssist = true,
         BossAvoidWalls = true,
+        AirTargetClosestFirst = false, -- false = strikt (Oni > Boss > Ring), true = dichtstbijzijnde vooruit
         SkipAllCutscenes = true,
 
         -- System
@@ -144,7 +145,7 @@ return function(ctx)
         if type(getgenv().MzD) ~= "table" then
             getgenv().MzD = {}
         end
-        getgenv().MzD_Version = 15
+        getgenv().MzD_Version = 16
         for k, v in pairs(defaultCfg) do
             if getgenv().MzD[k] == nil then
                 getgenv().MzD[k] = v

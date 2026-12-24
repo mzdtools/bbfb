@@ -28,6 +28,7 @@ return function(ctx)
     local bossGround = { runId = nil, balls = {}, active = false, preferredDir = nil, lastStepTick = 0 }
     local bossAir = { balls = {} }
     local oniAir = { fruits = {} }
+    local lastRemoteMod = { name = nil, mult = 0, endsAt = 0 }
 
     local function countGroundBallsLeft()
         local n = 0
@@ -52,6 +53,9 @@ return function(ctx)
     onCleanup(function()
         stopBossGround()
         modTracker.sourceInst = nil
+        lastRemoteMod.name = nil
+        lastRemoteMod.mult = 0
+        lastRemoteMod.endsAt = 0
     end)
 
     local function engageEventMode(reason)
@@ -270,6 +274,12 @@ return function(ctx)
     end
 
     do
+        local function clearRemoteBackup()
+            lastRemoteMod.name = nil
+            lastRemoteMod.mult = 0
+            lastRemoteMod.endsAt = 0
+        end
+
         local function clearModTracker()
             modTracker.name = nil
             modTracker.mult = 0
@@ -278,8 +288,34 @@ return function(ctx)
             modTracker.sourceInst = nil
         end
 
-        local function isModTrackerActive(now)
-            return modTracker.name ~= nil and (modTracker.endsAt == 0 or modTracker.endsAt > now)
+        local function isEntryActive(entry, now)
+            return entry.name ~= nil and (entry.endsAt == 0 or entry.endsAt > now)
+        end
+
+        local function restoreRemoteBackupIfActive(now)
+            if isEntryActive(lastRemoteMod, now) then
+                modTracker.name = lastRemoteMod.name
+                modTracker.mult = lastRemoteMod.mult
+                modTracker.endsAt = lastRemoteMod.endsAt
+                modTracker.source = "remote"
+                modTracker.sourceInst = nil
+            end
+        end
+
+        local function matchesModName(payloadArg, targetName)
+            if not targetName then return false end
+            local needle = string.lower(targetName)
+            if type(payloadArg) == "string" then
+                return string.find(string.lower(payloadArg), needle, 1, true) ~= nil
+            elseif type(payloadArg) == "table" then
+                for _, k in ipairs({ "name", "Name", "event", "Event", "id", "Id", "modifier", "Modifier" }) do
+                    local v = payloadArg[k]
+                    if type(v) == "string" and string.find(string.lower(v), needle, 1, true) then
+                        return true
+                    end
+                end
+            end
+            return false
         end
 
         local function resolveModInfo(str, strictEventName)
@@ -295,12 +331,19 @@ return function(ctx)
                 end
                 if not hasHint then return nil, 0 end
             end
+            -- Deterministische keuze: hoogste multiplier wint, bij gelijkspel langste keyword
+            local bestName, bestMult, bestLen = nil, 0, 0
             for key, mult in pairs(TUNING.ModMults) do
                 if string.find(ls, key, 1, true) then
-                    return key:sub(1, 1):upper() .. key:sub(2), mult
+                    local klen = #key
+                    if mult > bestMult or (mult == bestMult and klen > bestLen) then
+                        bestName = key:sub(1, 1):upper() .. key:sub(2)
+                        bestMult = mult
+                        bestLen = klen
+                    end
                 end
             end
-            return nil, 0
+            return bestName, bestMult
         end
 
         local function isPlausibleFutureTs(v, now)
@@ -334,12 +377,22 @@ return function(ctx)
             end
             for _, a in ipairs(args) do scan(a, 0) end
             if foundName then
-                local curActive = isModTrackerActive(now)
+                local newEnds = (endsAt > 0) and endsAt or (now + 300)
+
+                local backupActive = isEntryActive(lastRemoteMod, now)
+                local sameBackup = backupActive and string.lower(tostring(lastRemoteMod.name)) == string.lower(foundName)
+                if (not backupActive) or sameBackup or foundMult >= (tonumber(lastRemoteMod.mult) or 0) then
+                    lastRemoteMod.name = foundName
+                    lastRemoteMod.mult = foundMult
+                    lastRemoteMod.endsAt = newEnds
+                end
+
+                local curActive = isEntryActive(modTracker, now)
                 local sameMod = curActive and string.lower(tostring(modTracker.name)) == string.lower(foundName)
                 if (not curActive) or sameMod or foundMult >= (tonumber(modTracker.mult) or 0) then
                     modTracker.name = foundName
                     modTracker.mult = foundMult
-                    modTracker.endsAt = (endsAt > 0) and endsAt or (now + 300)
+                    modTracker.endsAt = newEnds
                     modTracker.source = "remote"
                     modTracker.sourceInst = nil
                 end
@@ -351,8 +404,18 @@ return function(ctx)
         if Rem.EvEnded and Rem.EvEnded:IsA("RemoteEvent") then
             bind(Rem.EvEnded.OnClientEvent, function(...)
                 local a = { ... }
-                if #a == 0 or (type(a[1]) == "string" and modTracker.name and string.find(string.lower(a[1]), string.lower(modTracker.name), 1, true)) then
+                local now = getServerNow()
+                if #a == 0 then
+                    clearRemoteBackup()
                     clearModTracker()
+                    return
+                end
+                if matchesModName(a[1], lastRemoteMod.name) then
+                    clearRemoteBackup()
+                end
+                if matchesModName(a[1], modTracker.name) then
+                    clearModTracker()
+                    restoreRemoteBackupIfActive(now)
                 end
             end, "Events.EvEnded")
         end
@@ -361,7 +424,7 @@ return function(ctx)
                 local n, m = resolveModInfo(ch.Name, true)
                 if n and m >= (tonumber(cfg.ModifierMinMult) or 7) then
                     local now = getServerNow()
-                    local curActive = isModTrackerActive(now)
+                    local curActive = isEntryActive(modTracker, now)
                     local curMult = tonumber(modTracker.mult) or 0
                     if (not curActive) or (modTracker.source ~= "remote" and m >= curMult) or m > curMult then
                         modTracker.name = n
@@ -374,8 +437,9 @@ return function(ctx)
             end
         end, "Events.WorkspaceChildAdded")
         bind(Workspace.ChildRemoved, function(ch)
-            if modTracker.sourceInst and ch == modTracker.sourceInst then
+            if modTracker.source == "workspace" and modTracker.sourceInst and ch == modTracker.sourceInst then
                 clearModTracker()
+                restoreRemoteBackupIfActive(getServerNow())
             end
         end, "Events.WorkspaceChildRemoved")
         if Rem.EvRequestSync and Rem.EvRequestSync:IsA("RemoteEvent") then

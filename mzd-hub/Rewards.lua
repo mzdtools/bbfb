@@ -18,6 +18,7 @@ return function(ctx)
     local Mods = ctx.Mods
     local bind = ctx.bind
     local disableAndTrackConn = ctx.disableAndTrackConn
+    local logDiag = ctx.logDiag
     local safeCall = ctx.safeCall
     local writeWatchdog = ctx.writeWatchdog
 
@@ -29,6 +30,10 @@ return function(ctx)
         local spinDone, spinSucceeded, awaitingSpin, spinSawActive = false, false, false, false
         local spinsBeforeSpin, lastDuration, lastSyncTick = 0, 1.5, 0
         local wheelNextAt = nil
+
+        local function isWheelDenied(deniedVal)
+            return deniedVal ~= nil and deniedVal ~= false and deniedVal ~= ""
+        end
 
         local function checkGoldenActive()
             if ReplicatedStorage:GetAttribute(goldenAttr) == true then return true end
@@ -48,11 +53,15 @@ return function(ctx)
             State.wheelTimeLeft = tl
             wheelNextAt = tl and (os.clock() + math.max(0, tl)) or nil
             State.wheelSpinning = (s.spinning == true)
-            if s.denied == "nospins" and awaitingSpin then
+            if awaitingSpin and isWheelDenied(s.denied) then
                 spinDone = true
                 spinSucceeded = false
                 awaitingSpin = false
                 spinSawActive = false
+                State.wheelStatus = "Spin geweigerd (" .. tostring(s.denied) .. ")"
+                if logDiag then
+                    logDiag("WARN", "Wheel", "Spin denied: " .. tostring(s.denied))
+                end
             end
         end
 
@@ -92,10 +101,10 @@ return function(ctx)
         if Rem.WheelUpdated and Rem.WheelUpdated:IsA("RemoteEvent") then
             bind(Rem.WheelUpdated.OnClientEvent, function(s)
                 applyWheelState(s)
-                if type(s) == "table" and awaitingSpin then
+                if type(s) == "table" and awaitingSpin and not isWheelDenied(s.denied) then
                     if s.spinning == true then
                         spinSawActive = true
-                    elseif s.spinning == false and s.denied ~= "nospins" then
+                    elseif s.spinning == false then
                         local curSpins = tonumber(s.spins)
                         if spinSawActive or (curSpins ~= nil and curSpins < spinsBeforeSpin) then
                             spinDone = true
@@ -115,11 +124,9 @@ return function(ctx)
         end
         if Rem.WheelSpinGranted and Rem.WheelSpinGranted:IsA("RemoteEvent") then
             bind(Rem.WheelSpinGranted.OnClientEvent, function()
-                if awaitingSpin then
-                    spinDone = true
-                    spinSucceeded = true
-                    awaitingSpin = false
-                    spinSawActive = false
+                -- Sluit awaitingSpin hier niet af: deze remote kan vuren bij het krijgen van een gratis spin.
+                if not awaitingSpin and Rem.GetWheelState then
+                    task.spawn(syncWheelState)
                 end
             end, "Wheel.SpinGranted")
         end

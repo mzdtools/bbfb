@@ -18,18 +18,23 @@ return function(ctx)
     local getRayParams = ctx.getRayParams
     local getOverlapParams = ctx.getOverlapParams
     local isPosInBlastZone = ctx.isPosInBlastZone
+    local isPlayerInBlastZone = ctx.isPlayerInBlastZone
     local getActiveEventReason = ctx.getActiveEventReason
     local isBlastFarmingActive = ctx.isBlastFarmingActive
 
     -- Shared floor / clearance helpers (used by both TrainingZone TP and safe homeCF resolution)
     local floorIgnoreBuf = {}
-    local function findSolidFloorY(x, startY, z, char)
+    local function findSolidFloorY(x, startY, z, char, maxAbove)
         table.clear(floorIgnoreBuf)
         if char then table.insert(floorIgnoreBuf, char) end
-        local curY = startY + 45
+        local above = maxAbove or 45
+        local curY = startY + above
+        local bottomY = startY - 75
         for _ = 1, 8 do
+            local dist = curY - bottomY
+            if dist <= 0 then break end
             local params = getRayParams(floorIgnoreBuf)
-            local hit = Workspace:Raycast(Vector3.new(x, curY, z), Vector3.new(0, -120, 0), params)
+            local hit = Workspace:Raycast(Vector3.new(x, curY, z), Vector3.new(0, -dist, 0), params)
             if not hit then break end
             if hit.Instance and hit.Instance.CanCollide then return hit.Position.Y end
             table.insert(floorIgnoreBuf, hit.Instance)
@@ -236,9 +241,9 @@ return function(ctx)
 
         if Rem.ShowX2Button then
             bind(Rem.ShowX2Button.OnClientEvent, function()
-                if cfg.AutoBookTrain and not isBlastFarmingActive() then
+                if cfg.AutoBookTrain and not isBlastFarmingActive() and not State.blastInFlight and not State.bossRunActive then
                     task.wait(0.06)
-                    if not State.alive or not cfg.AutoBookTrain or isBlastFarmingActive() then return end
+                    if not State.alive or not cfg.AutoBookTrain or isBlastFarmingActive() or State.blastInFlight or State.bossRunActive then return end
                     claimX2Multiplier()
                 end
             end, "Training.ShowX2Button")
@@ -340,7 +345,7 @@ return function(ctx)
                             cacheZoneTouches(zone)
                         end
                         if cachedTrainSafePos then
-                            if not State.trainReturnCF and not isPosInBlastZone(hrp.Position, TUNING.BlastZoneReturnMargin) then
+                            if not State.trainReturnCF and not isPlayerInBlastZone(hrp.Position) then
                                 local safeRetY = findSolidFloorY(hrp.Position.X, hrp.Position.Y, hrp.Position.Z, char)
                                 if safeRetY and isSpotClear(Vector3.new(hrp.Position.X, safeRetY + 3.5, hrp.Position.Z), char) then
                                     State.trainReturnCF = CFrame.new(hrp.Position.X, safeRetY + 3.5, hrp.Position.Z)
@@ -373,12 +378,21 @@ return function(ctx)
                     end
                 else
                     if State.trainReturnCF and (not zone or not zone.Parent) then
-                        if cfg.ReturnAfterTrainZone and hrp and not isBlastFarmingActive() and not State.blastInFlight then
-                            local _, yaw, _ = hrp.CFrame:ToOrientation()
-                            hrp.AssemblyLinearVelocity = Vector3.zero
-                            hrp.CFrame = CFrame.new(State.trainReturnCF.Position) * CFrame.Angles(0, yaw, 0)
+                        if cfg.ReturnAfterTrainZone and not isBlastFarmingActive() and not State.blastInFlight then
+                            -- Bewaar trainReturnCF tijdens respawn totdat hrp weer bestaat
+                            if hrp then
+                                local retPos = not isPosInBlastZone(State.trainReturnCF.Position, TUNING.BlastZoneReturnMargin)
+                                    and State.trainReturnCF.Position or (State.homeCF and State.homeCF.Position)
+                                if retPos then
+                                    local _, yaw, _ = hrp.CFrame:ToOrientation()
+                                    hrp.AssemblyLinearVelocity = Vector3.zero
+                                    hrp.CFrame = CFrame.new(retPos) * CFrame.Angles(0, yaw, 0)
+                                end
+                                State.trainReturnCF = nil
+                            end
+                        else
+                            State.trainReturnCF = nil
                         end
-                        State.trainReturnCF = nil
                     end
                     local evReason = getActiveEventReason()
                     if evReason then
@@ -457,6 +471,16 @@ return function(ctx)
         local collectingCash = false
         local activeBasesFolder = Workspace:WaitForChild("ActiveBases", 10)
 
+        local function findFloorBelowRoof(x, centerY, z, char)
+            for _, maxAbove in ipairs({ 45, 5, 2 }) do
+                local y = findSolidFloorY(x, centerY, z, char, maxAbove)
+                if y and y <= (centerY + 6) and y >= (centerY - 14) then
+                    return y
+                end
+            end
+            return nil
+        end
+
         local function resolveSafeHomeCF(slotModel)
             if not (slotModel and slotModel.Parent) then return nil end
             local okP, piv = pcall(function() return slotModel:GetPivot() end)
@@ -473,8 +497,8 @@ return function(ctx)
             table.insert(offsets, Vector3.zero)
             for _, off in ipairs(offsets) do
                 local tx, tz = center.X + off.X, center.Z + off.Z
-                local floorY = findSolidFloorY(tx, center.Y, tz, char)
-                if floorY and floorY <= (center.Y + 6) and floorY >= (center.Y - 14) then
+                local floorY = findFloorBelowRoof(tx, center.Y, tz, char)
+                if floorY then
                     local standPos = Vector3.new(tx, floorY + 3.5, tz)
                     if not isPosInBlastZone(standPos, TUNING.BlastZoneReturnMargin) and isSpotClear(standPos, char) then
                         return CFrame.new(standPos)
