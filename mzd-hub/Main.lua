@@ -4,8 +4,7 @@
 --  exact file:line stack traces, strict acyclic ctx dependency flow).
 -- =====================================================================
 local BASE_FOLDER = "mzd-hub"
-local REMOTE_BASE_URL = nil -- Optional: "https://raw.githubusercontent.com/<user>/<repo>/main/mzd-hub"
-
+local REMOTE_BASE_URL = "https://raw.githubusercontent.com/mzdtools/bbfb/refs/heads/main/mzd-hub"
 local MODULES = {
     "Core.lua",
     "Training.lua",
