@@ -1,0 +1,276 @@
+-- =====================================================================
+--  MzD Hub v3.7 | Rewards.lua
+--  Auto Wheel Spin, Playtime/Daily rewards, optional Oni Roll,
+--  Silent Anti-AFK (with proper connection restore) & Watchdog.
+-- =====================================================================
+return function(ctx)
+    local ReplicatedStorage = ctx.ReplicatedStorage
+    local UserInputService = ctx.UserInputService
+    local VirtualUser = ctx.VirtualUser
+    local VirtualInputManager = ctx.VirtualInputManager
+    local GuiService = ctx.GuiService
+    local CoreGui = ctx.CoreGui
+    local LocalPlayer = ctx.LocalPlayer
+    local cfg = ctx.cfg
+    local TUNING = ctx.TUNING
+    local State = ctx.State
+    local Rem = ctx.Rem
+    local Mods = ctx.Mods
+    local bind = ctx.bind
+    local disableAndTrackConn = ctx.disableAndTrackConn
+    local safeCall = ctx.safeCall
+    local writeWatchdog = ctx.writeWatchdog
+
+    -- ==========================================
+    -- 8. AUTO WHEEL SPIN (SMART GOLDEN + 10/10 CAP-PROTECT, NO TP)
+    -- ==========================================
+    do
+        local goldenAttr = (Mods.WheelConfig and Mods.WheelConfig.GoldenAttribute) or "WheelGolden"
+        local spinDone, spinSucceeded, lastDuration, lastSyncTick = false, false, 1.5, 0
+        local wheelNextAt = nil
+
+        local function checkGoldenActive()
+            if ReplicatedStorage:GetAttribute(goldenAttr) == true then return true end
+            if Mods.WheelConfig and Mods.WheelConfig.GoldenActive then
+                local ok, res = safeCall("Wheel.GoldenActive", Mods.WheelConfig.GoldenActive)
+                if ok and res == true then return true end
+            end
+            return false
+        end
+
+        local function applyWheelState(s)
+            if type(s) ~= "table" then return end
+            State.wheelSpins = tonumber(s.spins) or 0
+            State.wheelFreeHeld = tonumber(s.freeHeld) or 0
+            State.wheelMaxFree = tonumber(s.maxFree) or ((Mods.WheelConfig and Mods.WheelConfig.MaxFree) or 10)
+            local tl = tonumber(s.timeLeft)
+            State.wheelTimeLeft = tl
+            wheelNextAt = tl and (os.clock() + math.max(0, tl)) or nil
+            State.wheelSpinning = (s.spinning == true)
+            if s.denied == "nospins" then
+                spinDone = true
+                spinSucceeded = false
+            end
+        end
+
+        local function syncWheelState()
+            if not Rem.GetWheelState then return end
+            lastSyncTick = os.clock()
+            local ok, s = safeCall("Wheel.GetState", function() return Rem.GetWheelState:InvokeServer() end)
+            if ok and type(s) == "table" then applyWheelState(s) end
+        end
+
+        local function doOneFastSpin()
+            if not Rem.WheelRequestSpin then return end
+            spinDone = false
+            spinSucceeded = false
+            lastDuration = 1.5
+            local fired = safeCall("Wheel.RequestSpin", function() Rem.WheelRequestSpin:FireServer(true) end)
+            if not fired then return end
+            local t0 = os.clock()
+            while State.alive and not spinDone and (os.clock() - t0) < math.max(TUNING.WheelSpinTimeoutBase, lastDuration + 2.5) do
+                task.wait(0.1)
+            end
+            if spinSucceeded then
+                State.wheelTotalSpins += 1
+            end
+            task.wait(0.2)
+        end
+
+        if Rem.WheelUpdated and Rem.WheelUpdated:IsA("RemoteEvent") then
+            bind(Rem.WheelUpdated.OnClientEvent, function(s)
+                applyWheelState(s)
+                if type(s) == "table" and s.spinning == false and s.denied ~= "nospins" then
+                    spinDone = true
+                    spinSucceeded = true
+                end
+            end, "Wheel.Updated")
+        end
+        if Rem.WheelSpinResult and Rem.WheelSpinResult:IsA("RemoteEvent") then
+            bind(Rem.WheelSpinResult.OnClientEvent, function(data)
+                if type(data) == "table" then lastDuration = tonumber(data.duration) or 1.5 end
+            end, "Wheel.SpinResult")
+        end
+        if Rem.WheelSpinGranted and Rem.WheelSpinGranted:IsA("RemoteEvent") then
+            bind(Rem.WheelSpinGranted.OnClientEvent, function()
+                spinDone = true
+                spinSucceeded = true
+            end, "Wheel.SpinGranted")
+        end
+        bind(ReplicatedStorage:GetAttributeChangedSignal(goldenAttr), function()
+            State.wheelGoldenActive = checkGoldenActive()
+        end, "Wheel.GoldenChanged")
+        State.wheelGoldenActive = checkGoldenActive()
+        if Rem.GetWheelState then task.spawn(syncWheelState) end
+
+        task.spawn(function()
+            while State.alive do
+                local golden = checkGoldenActive()
+                State.wheelGoldenActive = golden
+                if Rem.WheelRequestSpin and Rem.GetWheelState then
+                    if cfg.AutoWheel and (os.clock() - lastSyncTick) >= TUNING.WheelSyncInterval then
+                        syncWheelState()
+                    end
+                    if wheelNextAt then
+                        State.wheelTimeLeft = math.max(0, wheelNextAt - os.clock())
+                    end
+                    if cfg.AutoWheel then
+                        if golden and State.wheelSpins > 0 and not State.wheelSpinning then
+                            State.wheelStatus = "GOLDEN ACTIEF (Draaien!)"
+                            while State.alive and cfg.AutoWheel and checkGoldenActive() and State.wheelSpins > 0 do
+                                if not State.wheelSpinning then doOneFastSpin(); syncWheelState() else task.wait(0.15) end
+                            end
+                        elseif (not cfg.WheelSaveForGolden) and State.wheelSpins > 0 and not State.wheelSpinning then
+                            State.wheelStatus = "Direct draaien"
+                            doOneFastSpin()
+                            syncWheelState()
+                        elseif cfg.WheelSaveForGolden and (not golden) and State.wheelSpins > 0 and not State.wheelSpinning then
+                            local atCap = (State.wheelTimeLeft == nil)
+                                or (State.wheelFreeHeld >= State.wheelMaxFree)
+                                or (State.wheelFreeHeld >= (State.wheelMaxFree - 1) and (State.wheelTimeLeft or 999) <= TUNING.WheelCapWarnSec)
+                            if atCap then
+                                State.wheelStatus = "Cap-protect (1 spin)"
+                                doOneFastSpin()
+                                syncWheelState()
+                            else
+                                State.wheelStatus = "Sparen voor Golden"
+                            end
+                        else
+                            State.wheelStatus = golden and "Golden actief (0 spins)" or (cfg.WheelSaveForGolden and "Sparen voor Golden" or "Wachten op spin")
+                        end
+                    else
+                        State.wheelStatus = "Uit"
+                    end
+                else
+                    State.wheelStatus = "Geen Wheel remotes"
+                end
+                task.wait(1)
+            end
+        end)
+    end
+
+    -- ==========================================
+    -- 9. AUTO CLAIM PLAYTIME / DAILY + OPTIONAL ONI ROLL
+    -- ==========================================
+    do
+        local function fireOrInvoke(tag, rem, ...)
+            if not rem then return end
+            local args = { ... }
+            safeCall(tag, function()
+                if rem:IsA("RemoteEvent") then rem:FireServer(table.unpack(args))
+                elseif rem:IsA("RemoteFunction") then rem:InvokeServer(table.unpack(args)) end
+            end)
+        end
+        if Rem.ShowReward and Rem.ShowReward:IsA("RemoteEvent") then
+            bind(Rem.ShowReward.OnClientEvent, function()
+                State.rewardsClaimed += 1
+            end, "Rewards.ShowReward")
+        end
+
+        local THRESHOLDS = { 300, 900, 1800, 2700, 3600, 5100, 6600, 8400, 9900, 12300, 15000, 19800 }
+        local lastDailyTry, ptAttempted = 0, {}
+
+        task.spawn(function()
+            task.wait(4)
+            while State.alive do
+                if cfg.AutoClaimRewards then
+                    local now = os.clock()
+                    if Rem.ClaimDaily and (lastDailyTry == 0 or (now - lastDailyTry) >= TUNING.DailyCheckInterval) then
+                        lastDailyTry = now
+                        fireOrInvoke("Rewards.ClaimDaily", Rem.ClaimDaily)
+                    end
+                    if Rem.ClaimPlaytime then
+                        -- Tracks uptime from script load; server join time is not exposed here.
+                        local elapsed = os.time() - State.startTime
+                        for idx, sec in ipairs(THRESHOLDS) do
+                            if elapsed >= sec and (not ptAttempted[idx] or (now - ptAttempted[idx]) > 300) then
+                                ptAttempted[idx] = now
+                                fireOrInvoke("Rewards.ClaimPlaytime", Rem.ClaimPlaytime, idx)
+                                task.wait(0.15)
+                            end
+                        end
+                    end
+                end
+                task.wait(TUNING.RewardCheckInterval)
+            end
+        end)
+
+        -- Dedicated lightweight loop so AutoOniRoll respects its 3s cadence instead of 60s reward tick.
+        task.spawn(function()
+            while State.alive do
+                if cfg.AutoOniRoll and Rem.OniRoll and (tonumber(LocalPlayer:GetAttribute("LuckyOniRolls")) or 0) > 0 then
+                    fireOrInvoke("Rewards.OniRoll", Rem.OniRoll)
+                    task.wait(TUNING.OniRollCheckInterval)
+                else
+                    task.wait(5)
+                end
+            end
+        end)
+    end
+
+    -- ==========================================
+    -- 10. SILENT ANTI-AFK & WATCHDOG
+    -- ==========================================
+    do
+        if getconnections then
+            safeCall("AntiAFK.WindowFocusReleased", function()
+                for _, c in pairs(getconnections(UserInputService.WindowFocusReleased)) do
+                    disableAndTrackConn(c)
+                end
+            end)
+        end
+
+        local function pulseAntiAfk()
+            if not State.alive or not cfg.AntiAFK then return end
+            local okVU = pcall(function()
+                VirtualUser:CaptureController()
+                VirtualUser:ClickButton2(Vector2.new())
+            end)
+            if not okVU then
+                task.spawn(function()
+                    safeCall("AntiAFK.VIMFallback", function()
+                        VirtualInputManager:SendKeyEvent(true, Enum.KeyCode.Unknown, false, game)
+                        task.wait(0.05)
+                        if State.alive then
+                            VirtualInputManager:SendKeyEvent(false, Enum.KeyCode.Unknown, false, game)
+                        end
+                    end)
+                end)
+            end
+        end
+
+        bind(LocalPlayer.Idled, pulseAntiAfk, "AntiAFK.Idled")
+        bind(GuiService.ErrorMessageChanged, function(msg)
+            if msg and msg ~= "" then State.isKicked = true; writeWatchdog("KICK") end
+        end, "Watchdog.ErrorMessage")
+        if GuiService:GetErrorMessage() ~= "" then
+            State.isKicked = true
+            writeWatchdog("KICK")
+        end
+
+        task.spawn(function()
+            local pg = CoreGui:FindFirstChild("RobloxPromptGui") or CoreGui:WaitForChild("RobloxPromptGui", 10)
+            local ov = pg and pg:FindFirstChild("promptOverlay")
+            if ov and State.alive then
+                if ov:FindFirstChild("ErrorPrompt") then State.isKicked = true; writeWatchdog("KICK") end
+                bind(ov.ChildAdded, function(ch)
+                    if ch.Name == "ErrorPrompt" then State.isKicked = true; writeWatchdog("KICK") end
+                end, "Watchdog.ErrorPrompt")
+            end
+        end)
+
+        task.spawn(function()
+            while State.alive do
+                task.wait(TUNING.WatchdogInterval)
+                if State.alive and not State.isKicked then writeWatchdog(os.time()) end
+            end
+        end)
+
+        task.spawn(function()
+            while State.alive do
+                task.wait(TUNING.AntiAfkInterval)
+                if State.alive and cfg.AntiAFK then pulseAntiAfk() end
+            end
+        end)
+    end
+end
