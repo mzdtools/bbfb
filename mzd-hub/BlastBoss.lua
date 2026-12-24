@@ -15,6 +15,7 @@ return function(ctx)
     local bind = ctx.bind
     local onCleanup = ctx.onCleanup
     local disableAndTrackConn = ctx.disableAndTrackConn
+    local logDiag = ctx.logDiag
     local safeCall = ctx.safeCall
     local getRayParams = ctx.getRayParams
     local getBlastPart = ctx.getBlastPart
@@ -249,79 +250,86 @@ return function(ctx)
         State.bossRunActive = true
         State.bossRuns += 1
         State.currentMode = "BOSS RUN"
-        while State.alive and isBlastFarmingActive() and cfg.BossBallMagnet and not State.blastInFlight do
-            if not isBossActive() and countGroundBallsLeft() == 0 then break end
-            if (os.clock() - startT) > TUNING.BossRunTimeout then break end
+        local ok, err = pcall(function()
+            while State.alive and isBlastFarmingActive() and cfg.BossBallMagnet and not State.blastInFlight do
+                if not isBossActive() and countGroundBallsLeft() == 0 then break end
+                if (os.clock() - startT) > TUNING.BossRunTimeout then break end
 
-            local char = LocalPlayer.Character
-            local hrp = char and char:FindFirstChild("HumanoidRootPart")
-            local hum = char and char:FindFirstChildOfClass("Humanoid")
-            if not (char and hrp and hum and hum.Health > 0) then break end
-            if hrp.Anchored then hrp.Anchored = false end
-            if hum.Sit then hum.Sit = false end
-            if hum.PlatformStand then hum.PlatformStand = false end
+                local char = LocalPlayer.Character
+                local hrp = char and char:FindFirstChild("HumanoidRootPart")
+                local hum = char and char:FindFirstChildOfClass("Humanoid")
+                if not (char and hrp and hum and hum.Health > 0) then break end
+                if hrp.Anchored then hrp.Anchored = false end
+                if hum.Sit then hum.Sit = false end
+                if hum.PlatformStand then hum.PlatformStand = false end
 
-            local myPos = hrp.Position
-            local targetBall = pickNextGroundBall(myPos, math.huge, nil)
-            if not targetBall then break end
+                local myPos = hrp.Position
+                local targetBall = pickNextGroundBall(myPos, math.huge, nil)
+                if not targetBall then break end
 
-            local flatToBall = Vector3.new(targetBall.pos.X - myPos.X, 0, targetBall.pos.Z - myPos.Z)
-            local dist = flatToBall.Magnitude
-            if dist <= 0.5 then targetBall.visitedAt = os.clock(); task.wait(0.04); continue end
+                local flatToBall = Vector3.new(targetBall.pos.X - myPos.X, 0, targetBall.pos.Z - myPos.Z)
+                local dist = flatToBall.Magnitude
+                if dist <= 0.5 then targetBall.visitedAt = os.clock(); task.wait(0.04); continue end
 
-            local desiredDir = flatToBall.Unit
-            local moveDir, dodged, needJump = desiredDir, false, false
-            if cfg.BossAvoidWalls then
-                moveDir, dodged, needJump = findAvoidDir(myPos, desiredDir, TUNING.BossWallRayDist, char)
-                if dodged and not wasDodging then State.bossWallDodges += 1 end
-                wasDodging = dodged
-                if needJump then hum.Jump = true end
-            end
+                local desiredDir = flatToBall.Unit
+                local moveDir, dodged, needJump = desiredDir, false, false
+                if cfg.BossAvoidWalls then
+                    moveDir, dodged, needJump = findAvoidDir(myPos, desiredDir, TUNING.BossWallRayDist, char)
+                    if dodged and not wasDodging then State.bossWallDodges += 1 end
+                    wasDodging = dodged
+                    if needJump then hum.Jump = true end
+                end
 
-            bossGround.preferredDir = moveDir
-            local now = os.clock()
-            local moveDest = dodged
-                and Vector3.new(myPos.X + moveDir.X * 18, myPos.Y, myPos.Z + moveDir.Z * 18)
-                or Vector3.new(targetBall.pos.X, myPos.Y, targetBall.pos.Z)
+                bossGround.preferredDir = moveDir
+                local now = os.clock()
+                local moveDest = dodged
+                    and Vector3.new(myPos.X + moveDir.X * 18, myPos.Y, myPos.Z + moveDir.Z * 18)
+                    or Vector3.new(targetBall.pos.X, myPos.Y, targetBall.pos.Z)
 
-            if dodged or (now - lastMoveToT) >= TUNING.BossMoveToRefresh or not lastTargetPos or (moveDest - lastTargetPos).Magnitude > 4 then
-                hum:MoveTo(moveDest); lastMoveToT = now; lastTargetPos = moveDest
-            end
+                if dodged or (now - lastMoveToT) >= TUNING.BossMoveToRefresh or not lastTargetPos or (moveDest - lastTargetPos).Magnitude > 4 then
+                    hum:MoveTo(moveDest); lastMoveToT = now; lastTargetPos = moveDest
+                end
 
-            if cfg.BossStepAssist and not dodged and (now - bossGround.lastStepTick) >= TUNING.BossNudgeInterval then
-                local stepLen = math.min(TUNING.BossNudgeStep, dist)
-                if not (cfg.BossAvoidWalls and rayCheckWall(myPos, moveDir, stepLen + 3, char)) then
-                    local nextX = myPos.X + moveDir.X * stepLen
-                    local nextZ = myPos.Z + moveDir.Z * stepLen
-                    local fParams = getRayParams(char)
-                    local groundHit = Workspace:Raycast(Vector3.new(nextX, myPos.Y + 8, nextZ), Vector3.new(0, -24, 0), fParams)
-                    if groundHit then
-                        local safeY = math.clamp(groundHit.Position.Y + 3, myPos.Y - 6, myPos.Y + 6)
-                        hrp.CFrame = CFrame.new(nextX, safeY, nextZ) * hrp.CFrame.Rotation
-                        bossGround.lastStepTick = now
+                if cfg.BossStepAssist and not dodged and (now - bossGround.lastStepTick) >= TUNING.BossNudgeInterval then
+                    local stepLen = math.min(TUNING.BossNudgeStep, dist)
+                    if not (cfg.BossAvoidWalls and rayCheckWall(myPos, moveDir, stepLen + 3, char)) then
+                        local nextX = myPos.X + moveDir.X * stepLen
+                        local nextZ = myPos.Z + moveDir.Z * stepLen
+                        local fParams = getRayParams(char)
+                        local groundHit = Workspace:Raycast(Vector3.new(nextX, myPos.Y + 8, nextZ), Vector3.new(0, -24, 0), fParams)
+                        if groundHit then
+                            local safeY = math.clamp(groundHit.Position.Y + 3, myPos.Y - 6, myPos.Y + 6)
+                            hrp.CFrame = CFrame.new(nextX, safeY, nextZ) * hrp.CFrame.Rotation
+                            bossGround.lastStepTick = now
+                        end
                     end
                 end
-            end
 
-            if lastPos then
-                if (myPos - lastPos).Magnitude >= 0.4 then lastProgressT = now
-                else
-                    local stuckDur = now - lastProgressT
-                    if stuckDur > TUNING.BossStuckJumpSec then hum.Jump = true end
-                    if stuckDur > TUNING.BossStuckAbortSec then break end
+                if lastPos then
+                    if (myPos - lastPos).Magnitude >= 0.4 then lastProgressT = now
+                    else
+                        local stuckDur = now - lastProgressT
+                        if stuckDur > TUNING.BossStuckJumpSec then hum.Jump = true end
+                        if stuckDur > TUNING.BossStuckAbortSec then break end
+                    end
                 end
+                lastPos = myPos
+                task.wait(TUNING.BossRunTick)
             end
-            lastPos = myPos
-            task.wait(TUNING.BossRunTick)
-        end
+        end)
 
+        if not ok and logDiag then
+            logDiag("ERR", "Boss.RunLoop", err)
+        end
         bossGround.preferredDir = nil
         State.bossRunActive = false
         lastBossRunTick = os.clock()
-        local char = LocalPlayer.Character
-        local hum = char and char:FindFirstChildOfClass("Humanoid")
-        local hrp = char and char:FindFirstChild("HumanoidRootPart")
-        if hum and hrp and not isBlastFarmingActive() then hum:MoveTo(hrp.Position) end
+        safeCall("Boss.StopMove", function()
+            local char = LocalPlayer.Character
+            local hum = char and char:FindFirstChildOfClass("Humanoid")
+            local hrp = char and char:FindFirstChild("HumanoidRootPart")
+            if hum and hrp and not isBlastFarmingActive() then hum:MoveTo(hrp.Position) end
+        end)
     end
 
     local function isInventoryFull()
@@ -462,92 +470,120 @@ return function(ctx)
     end
 
     task.spawn(function()
+        local pendingReturnSince = nil
         while State.alive do
-            local evReason = getActiveEventReason()
-            if isBlastFarmingActive() and Rem.RequestBlastCharge and Rem.FireBlast and not State.blastInFlight then
-                if evReason then engageEventMode(evReason) end
+            local iterSeq = nil
+            local ok, err = pcall(function()
+                local evReason = getActiveEventReason()
+                if isBlastFarmingActive() and Rem.RequestBlastCharge and Rem.FireBlast and not State.blastInFlight then
+                    pendingReturnSince = nil
+                    if evReason then engageEventMode(evReason) end
 
-                if checkAndSellIfFull() then task.wait(0.4)
-                else
-                    if cfg.BossBallMagnet and isBossActive() and countGroundBallsLeft() > 0
-                        and (os.clock() - lastBossRunTick) >= TUNING.BossRunCooldown then
-                        runBackCollectingBossBalls()
-                        State.needsZoneReset = true; State.forceHardReset = false
-                    end
-
-                    if State.alive and isBlastFarmingActive() and State.needsZoneReset then
-                        local useHard = State.forceHardReset
-                        State.needsZoneReset = false; State.forceHardReset = false
-                        if not useHard and cfg.BossBallMagnet and isBossActive() and countGroundBallsLeft() > 0
+                    if checkAndSellIfFull() then task.wait(0.4)
+                    else
+                        if cfg.BossBallMagnet and isBossActive() and countGroundBallsLeft() > 0
                             and (os.clock() - lastBossRunTick) >= TUNING.BossRunCooldown then
                             runBackCollectingBossBalls()
-                        else
-                            State.currentMode = evReason or "FAST-TP"
-                            cycleOutAndBackInZone()
+                            State.needsZoneReset = true; State.forceHardReset = false
                         end
-                    end
 
-                    if State.alive and isBlastFarmingActive() and ensureInBlastZone() then
-                        State.currentMode = evReason or (isBossActive() and "BOSS BLAST" or "FAST-TP")
-                        latestNonce = nil
-                        chargeWaiting = true
-                        safeCall("Blast.RequestCharge", function() Rem.RequestBlastCharge:FireServer() end)
-                        local deadline = os.clock() + TUNING.ChargeTimeout
-                        while State.alive and latestNonce == nil and os.clock() < deadline and isBlastFarmingActive() do
-                            task.wait(0.03)
-                        end
-                        chargeWaiting = false
-
-                        if State.alive and latestNonce ~= nil and isBlastFarmingActive() then
-                            local fireNonce = latestNonce
-                            latestNonce = nil
-                            State.flightSeq += 1
-                            State.activeFlightSeq = State.flightSeq
-                            local mySeq = State.flightSeq
-                            State.blastInFlight = true
-                            safeCall("Blast.FireBlast", function()
-                                Rem.FireBlast:FireServer(cfg.BlastAccuracy, getCapToSend(), fireNonce)
-                            end)
-                            -- Keep waiting until landing/reveal/timeout even if the event ends mid-flight
-                            local fdl = os.clock() + TUNING.FlightTimeout
-                            while State.alive and State.blastInFlight and State.activeFlightSeq == mySeq and os.clock() < fdl do
-                                task.wait(0.1)
+                        if State.alive and isBlastFarmingActive() and State.needsZoneReset then
+                            local useHard = State.forceHardReset
+                            State.needsZoneReset = false; State.forceHardReset = false
+                            if not useHard and cfg.BossBallMagnet and isBossActive() and countGroundBallsLeft() > 0
+                                and (os.clock() - lastBossRunTick) >= TUNING.BossRunCooldown then
+                                runBackCollectingBossBalls()
+                            else
+                                State.currentMode = evReason or "FAST-TP"
+                                cycleOutAndBackInZone()
                             end
-                            if State.activeFlightSeq == mySeq then State.blastInFlight = false end
-                            task.wait(0.2)
-                        else
+                        end
+
+                        if State.alive and isBlastFarmingActive() and ensureInBlastZone() then
+                            State.currentMode = evReason or (isBossActive() and "BOSS BLAST" or "FAST-TP")
                             latestNonce = nil
-                            State.needsZoneReset = true; State.forceHardReset = true
-                            task.wait(0.25)
-                        end
-                    else task.wait(0.4) end
-                end
-            else
-                if State.pendingEventReturn and not State.blastInFlight and not State.bossRunActive then
-                    State.pendingEventReturn = false; State.lastEventReason = nil
-                    local returnCF = (State.eventReturnCF and not isPosInBlastZone(State.eventReturnCF.Position, TUNING.BlastZoneReturnMargin))
-                        and State.eventReturnCF or State.homeCF
-                    if cfg.ReturnAfterEvent and returnCF and not cfg.AutoBlast then
-                        local char = LocalPlayer.Character
-                        local hrp = char and char:FindFirstChild("HumanoidRootPart")
-                        local hum = char and char:FindFirstChildOfClass("Humanoid")
-                        if hrp then
-                            hrp.Anchored = false
-                            if hum then hum.Sit = false; hum.PlatformStand = false end
-                            local _, yaw, _ = hrp.CFrame:ToOrientation()
-                            hrp.AssemblyLinearVelocity = Vector3.zero
-                            hrp.CFrame = CFrame.new(returnCF.Position) * CFrame.Angles(0, yaw, 0)
-                        end
+                            chargeWaiting = true
+                            safeCall("Blast.RequestCharge", function() Rem.RequestBlastCharge:FireServer() end)
+                            local deadline = os.clock() + TUNING.ChargeTimeout
+                            while State.alive and latestNonce == nil and os.clock() < deadline and isBlastFarmingActive() do
+                                task.wait(0.03)
+                            end
+                            chargeWaiting = false
+
+                            if State.alive and latestNonce ~= nil and isBlastFarmingActive() then
+                                local fireNonce = latestNonce
+                                latestNonce = nil
+                                State.flightSeq += 1
+                                State.activeFlightSeq = State.flightSeq
+                                local mySeq = State.flightSeq
+                                iterSeq = mySeq
+                                State.blastInFlight = true
+                                safeCall("Blast.FireBlast", function()
+                                    Rem.FireBlast:FireServer(cfg.BlastAccuracy, getCapToSend(), fireNonce)
+                                end)
+                                -- Keep waiting until landing/reveal/timeout even if the event ends mid-flight
+                                local fdl = os.clock() + TUNING.FlightTimeout
+                                while State.alive and State.blastInFlight and State.activeFlightSeq == mySeq and os.clock() < fdl do
+                                    task.wait(0.1)
+                                end
+                                if State.activeFlightSeq == mySeq then State.blastInFlight = false end
+                                task.wait(0.2)
+                            else
+                                latestNonce = nil
+                                State.needsZoneReset = true; State.forceHardReset = true
+                                task.wait(0.25)
+                            end
+                        else task.wait(0.4) end
                     end
-                    State.eventReturnCF = nil; State.lastSyncedBook = nil
-                    if cfg.AutoBookTrain then task.delay(0.3, equipBestBookNow) end
+                else
+                    if State.pendingEventReturn and not State.blastInFlight and not State.bossRunActive then
+                        local returnCF = (State.homeCF and not isPosInBlastZone(State.homeCF.Position, TUNING.BlastZoneReturnMargin))
+                            and State.homeCF
+                            or ((State.eventReturnCF and not isPosInBlastZone(State.eventReturnCF.Position, TUNING.BlastZoneReturnMargin)) and State.eventReturnCF or nil)
+                        if cfg.ReturnAfterEvent and returnCF and not cfg.AutoBlast then
+                            local char = LocalPlayer.Character
+                            local hrp = char and char:FindFirstChild("HumanoidRootPart")
+                            local hum = char and char:FindFirstChildOfClass("Humanoid")
+                            if not hrp then
+                                pendingReturnSince = pendingReturnSince or os.clock()
+                                if (os.clock() - pendingReturnSince) < 10 then
+                                    task.wait(0.35)
+                                    return
+                                end
+                            else
+                                hrp.Anchored = false
+                                if hum then hum.Sit = false; hum.PlatformStand = false end
+                                local _, yaw, _ = hrp.CFrame:ToOrientation()
+                                hrp.AssemblyLinearVelocity = Vector3.zero
+                                hrp.CFrame = CFrame.new(returnCF.Position) * CFrame.Angles(0, yaw, 0)
+                                local bp = getBlastPart()
+                                if bp and firetouchinterest and LocalPlayer:GetAttribute("InBlastZone") == true then
+                                    safeCall("Blast.TouchExitReturn", firetouchinterest, hrp, bp, 1)
+                                end
+                            end
+                        end
+                        pendingReturnSince = nil
+                        State.pendingEventReturn = false; State.lastEventReason = nil
+                        State.eventReturnCF = nil; State.lastSyncedBook = nil
+                        if cfg.AutoBookTrain then task.delay(0.3, equipBestBookNow) end
+                    end
+                    if not State.blastInFlight and not State.bossRunActive then
+                        if cfg.AutoBookTrain then State.currentMode = "TRAINING"
+                        elseif cfg.AutoRebirth then State.currentMode = "REBIRTH"
+                        else State.currentMode = "IDLE" end
+                    end
+                    task.wait(0.35)
                 end
-                if not State.blastInFlight and not State.bossRunActive then
-                    if cfg.AutoBookTrain then State.currentMode = "TRAINING"
-                    elseif cfg.AutoRebirth then State.currentMode = "REBIRTH"
-                    else State.currentMode = "IDLE" end
+            end)
+            if not ok then
+                chargeWaiting = false
+                bossGround.preferredDir = nil
+                State.bossRunActive = false
+                if iterSeq and State.activeFlightSeq == iterSeq then
+                    State.blastInFlight = false
                 end
-                task.wait(0.35)
+                if logDiag then logDiag("ERR", "Blast.MainLoop", err) end
+                task.wait(0.5)
             end
         end
     end)
