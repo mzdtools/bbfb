@@ -1,6 +1,6 @@
 -- =====================================================================
---  MzD Hub v3.6 | Crystal-Obsidian Edition (Blok 1/2)
---  Events Tab (Auto Boss <-> Book Training Switch) + Wall Avoid + Wheel
+--  MzD Hub v3.7 | Crystal-Obsidian Edition (Volledig - 1 Blok)
+--  Alle Events + LuckyOni + Auto Rewards + Native LowGFX + Boss Avoid
 -- =====================================================================
 if not game:IsLoaded() then
     game.Loaded:Wait()
@@ -50,9 +50,15 @@ local defaultCfg = {
     AutoBookTrain = true,
     AutoRebirth = true,
     AutoUpgradeBrainrots = true,
+    AutoClaimRewards = true,
 
     -- Events tab
     AutoBossEvent = true,
+    AutoOniEvent = true,
+    AutoOniRoll = false,        -- optioneel (client-args van Roll nog niet gedecompiled)
+    AutoCandyStorm = true,
+    AutoModifierEvents = true,  -- Lava 8x, Electric 7.5x, Hacker 7x, Taco 7x
+    ModifierMinMult = 7,
     ReturnAfterEvent = true,
     AutoTrainZoneTP = true,
     ReturnAfterTrainZone = true,
@@ -76,7 +82,7 @@ local defaultCfg = {
 }
 
 local TUNING = {
-    -- Boss Ball Sweep, Wall-Avoid & Pacing (afgestemd op BossEventConfig)
+    -- Boss Ball Sweep, Wall-Avoid & Pacing (BossEventConfig)
     BossBallDetectRange = 54,
     BossBallMaxStep = 22,
     BossBallStepInterval = 0.08,
@@ -105,6 +111,10 @@ local TUNING = {
     WheelCapWarnSec = 15,
     WheelSpinTimeoutBase = 5,
 
+    -- Rewards
+    RewardCheckInterval = 60,
+    DailyCheckInterval = 1800,
+
     -- Watchdog / Anti-AFK / UI
     WatchdogInterval = 20,
     AntiAfkInterval = 110,
@@ -116,7 +126,7 @@ if getgenv then
     if type(getgenv().MzD) ~= "table" then
         getgenv().MzD = {}
     end
-    getgenv().MzD_Version = 13
+    getgenv().MzD_Version = 14
     for k, v in pairs(defaultCfg) do
         if getgenv().MzD[k] == nil then
             getgenv().MzD[k] = v
@@ -134,8 +144,10 @@ local State = {
     x2Claims = 0,
     booksBought = 0,
     upgrades = 0,
+    rewardsClaimed = 0,
     totalBlasts = 0,
     ringsHit = 0,
+    oniFruitsHit = 0,
     chaseSkips = 0,
     bossBallsHit = 0,
     bossGroundHits = 0,
@@ -143,11 +155,16 @@ local State = {
     bossRuns = 0,
     bossWallDodges = 0,
     bossEventsJoined = 0,
+    oniEventsJoined = 0,
+    modEventsJoined = 0,
+    flightSeq = 0,
+    activeFlightSeq = 0,
     blastInFlight = false,
     bossRunActive = false,
     needsZoneReset = false,
     forceHardReset = false,
     pendingEventReturn = false,
+    lastEventReason = nil,
     trainReturnCF = nil,
     eventReturnCF = nil,
     isKicked = false,
@@ -169,7 +186,7 @@ local State = {
     wheelStatus = "Laden...",
 }
 
-local conns, restoreGameConns, ownerConns, uiSyncCallbacks = {}, {}, {}, {}
+local conns, restoreGameConns, ownerConns, uiSyncCallbacks, Hooks = {}, {}, {}, {}, {}
 local function bind(sig, fn)
     if not sig then return nil end
     local c = sig:Connect(function(...)
@@ -190,15 +207,122 @@ if cfg.Disable3D then
     pcall(function() RunService:Set3dRenderingEnabled(false) end)
 end
 
+-- ==========================================
+-- REMOTES & MODULES
+-- ==========================================
+local Rem = {}
+do
+    local Blast = Remotes and Remotes:WaitForChild("Blast", 8)
+    Rem.RequestBlastCharge = Blast and Blast:WaitForChild("RequestBlastCharge", 5)
+    Rem.BlastChargeStarted = Blast and Blast:WaitForChild("BlastChargeStarted", 5)
+    Rem.FireBlast = Blast and Blast:WaitForChild("FireBlast", 5)
+    Rem.BlastReveal = Blast and Blast:WaitForChild("BlastReveal", 5)
+    Rem.RevealComplete = Blast and Blast:WaitForChild("RevealComplete", 5)
+    Rem.BlastLanded = Blast and Blast:FindFirstChild("BlastLanded")
+
+    Rem.RingsSpawn = Remotes and Remotes:FindFirstChild("RingsSpawn", true)
+    Rem.RingHit = Remotes and Remotes:FindFirstChild("RingHit", true)
+
+    local ChaseProps = Remotes and Remotes:FindFirstChild("ChaseProps")
+    Rem.ChasePropsSpawn = ChaseProps and ChaseProps:FindFirstChild("Spawn")
+    Rem.ChasePropsHit = ChaseProps and ChaseProps:FindFirstChild("Hit")
+
+    local Boss = Remotes and Remotes:FindFirstChild("Boss")
+    Rem.BossFlightSpawn = Boss and Boss:FindFirstChild("FlightSpawn")
+    Rem.BossFlightHit = Boss and Boss:FindFirstChild("FlightHit")
+
+    local Totem = Remotes and Remotes:FindFirstChild("Totem")
+    Rem.DropPlay = Totem and Totem:FindFirstChild("DropPlay")
+    Rem.DropClaimed = Totem and Totem:FindFirstChild("DropClaimed")
+
+    local Zombie = Remotes and Remotes:FindFirstChild("Zombie")
+    Rem.ChaseVisualShow = Zombie and Zombie:FindFirstChild("ChaseVisualShow")
+    Rem.ChaseReady = Zombie and Zombie:FindFirstChild("ChaseReady")
+    Rem.PlayerRestore = Zombie and Zombie:FindFirstChild("PlayerRestore")
+
+    local Shops = Remotes and Remotes:FindFirstChild("Shops")
+    Rem.SellAll = Shops and Shops:FindFirstChild("SellAll")
+    Rem.ShopEquipBook = Shops and Shops:FindFirstChild("EquipBook")
+
+    local Bases = Remotes and Remotes:FindFirstChild("Bases")
+    Rem.CollectCash = Bases and Bases:FindFirstChild("CollectCash")
+    Rem.UpgradeBrainrot = Bases and Bases:FindFirstChild("UpgradeBrainrot")
+
+    local Training = Remotes and Remotes:FindFirstChild("Training")
+    Rem.TrainEquipBook = Training and Training:FindFirstChild("EquipBook")
+    Rem.ShowX2Button = Training and Training:FindFirstChild("ShowX2Button")
+    Rem.ClaimX2Bonus = Training and Training:FindFirstChild("ClaimX2Bonus")
+    Rem.BuyBook = (Training and Training:FindFirstChild("BuyBook"))
+        or (Shops and Shops:FindFirstChild("BuyBook"))
+        or (Remotes and Remotes:FindFirstChild("BuyBook", true))
+    Rem.BookShopResult = Remotes and Remotes:FindFirstChild("BookShopResult", true)
+
+    local Rebirth = Remotes and Remotes:FindFirstChild("Rebirth")
+    Rem.DoRebirth = Rebirth and Rebirth:FindFirstChild("DoRebirth")
+    Rem.RebirthDone = Rebirth and Rebirth:FindFirstChild("RebirthDone")
+    local Economy = Remotes and Remotes:FindFirstChild("Economy")
+    Rem.EconomyRebirth = Economy and Economy:FindFirstChild("Rebirth")
+
+    local Wheel = Remotes and Remotes:FindFirstChild("Wheel")
+    Rem.WheelRequestSpin = Wheel and Wheel:FindFirstChild("RequestSpin")
+    Rem.WheelSpinResult = Wheel and Wheel:FindFirstChild("SpinResult")
+    Rem.WheelSpinGranted = Wheel and Wheel:FindFirstChild("SpinGranted")
+    Rem.WheelUpdated = Wheel and Wheel:FindFirstChild("WheelUpdated")
+    Rem.GetWheelState = Wheel and Wheel:FindFirstChild("GetWheelState")
+
+    local LuckyOni = Remotes and Remotes:FindFirstChild("LuckyOni")
+    Rem.OniFruitsSpawn = LuckyOni and LuckyOni:FindFirstChild("FruitsSpawn")
+    Rem.OniFruitHit = LuckyOni and LuckyOni:FindFirstChild("FruitHit")
+    Rem.OniRoll = LuckyOni and LuckyOni:FindFirstChild("Roll")
+    Rem.OniDone = LuckyOni and LuckyOni:FindFirstChild("Done")
+
+    local EventsRem = Remotes and Remotes:FindFirstChild("Events")
+    Rem.EvStarted = EventsRem and EventsRem:FindFirstChild("EventStarted")
+    Rem.EvEnded = EventsRem and EventsRem:FindFirstChild("EventEnded")
+    Rem.EvSync = EventsRem and EventsRem:FindFirstChild("EventSync")
+    Rem.EvRequestSync = EventsRem and EventsRem:FindFirstChild("RequestSync")
+
+    local RewardsRem = Remotes and Remotes:FindFirstChild("Rewards")
+    Rem.ClaimDaily = RewardsRem and RewardsRem:FindFirstChild("ClaimDaily")
+    Rem.ClaimPlaytime = RewardsRem and RewardsRem:FindFirstChild("ClaimPlaytime")
+    Rem.PlaytimeSync = RewardsRem and RewardsRem:FindFirstChild("PlaytimeSync")
+    Rem.DailySync = RewardsRem and RewardsRem:FindFirstChild("DailySync")
+    Rem.ShowReward = RewardsRem and RewardsRem:FindFirstChild("ShowReward")
+end
+
+local Mods = {}
+if ClientModules then
+    pcall(function() Mods.BlastClient = require(ClientModules:FindFirstChild("BlastClient")) end)
+    pcall(function() Mods.RevealClient = require(ClientModules:FindFirstChild("RevealClient")) end)
+    pcall(function() Mods.BlastPowerEdit = require(ClientModules:FindFirstChild("BlastPowerEdit")) end)
+    pcall(function()
+        local rbMod = ClientModules:FindFirstChild("RingsBarController", true)
+        if rbMod then Mods.RingsBar = require(rbMod) end
+    end)
+    pcall(function()
+        local lgMod = ClientModules:FindFirstChild("LowGraphics")
+        if lgMod then Mods.LowGraphics = require(lgMod) end
+    end)
+end
+if SharedConfig then
+    pcall(function() Mods.BookConfig = require(SharedConfig:FindFirstChild("BookConfig")) end)
+    pcall(function() Mods.RebirthConfig = require(SharedConfig:FindFirstChild("RebirthConfig")) end)
+    pcall(function() Mods.BrainrotData = require(SharedConfig:FindFirstChild("BrainrotData")) end)
+    pcall(function() Mods.BossEventConfig = require(SharedConfig:FindFirstChild("BossEventConfig")) end)
+    pcall(function() Mods.WheelConfig = require(SharedConfig:FindFirstChild("WheelConfig")) end)
+    pcall(function() Mods.LuckyOniConfig = require(SharedConfig:FindFirstChild("LuckyOniConfig")) end)
+    pcall(function() Mods.ModifierConfig = require(SharedConfig:FindFirstChild("ModifierConfig")) end)
+end
+
 local function applyLowGFX(enable)
+    -- Native game LowGraphics.set(bool) (2-richtings aan/uit!)
+    if Mods.LowGraphics and Mods.LowGraphics.set then
+        pcall(Mods.LowGraphics.set, enable == true)
+        return
+    end
     if not enable then return end
-    pcall(function()
-        Lighting.GlobalShadows = false
-        Lighting.FogEnd = 9e9
-    end)
-    pcall(function()
-        settings().Rendering.QualityLevel = Enum.QualityLevel.Level01
-    end)
+    pcall(function() Lighting.GlobalShadows = false; Lighting.FogEnd = 9e9 end)
+    pcall(function() settings().Rendering.QualityLevel = Enum.QualityLevel.Level01 end)
     pcall(function()
         for _, d in ipairs(Workspace:GetDescendants()) do
             if d:IsA("ParticleEmitter") or d:IsA("Trail") or d:IsA("Beam")
@@ -215,7 +339,7 @@ if cfg.LowGFX then
 end
 
 -- ==========================================
--- HELPERS & EVENT PRIORITEIT
+-- HELPERS & MULTI-EVENT PRIORITEIT
 -- ==========================================
 local SUFFIXES = { "", "K", "M", "B", "T", "Qa", "Qi", "Sx", "Sp", "Oc", "No", "Dc" }
 local function fmtNum(n)
@@ -234,10 +358,7 @@ end
 
 local function fmtTime(sec)
     sec = math.max(0, math.floor(sec or 0))
-    local h = math.floor(sec / 3600)
-    local m = math.floor((sec % 3600) / 60)
-    local s = sec % 60
-    return string.format("%02d:%02d:%02d", h, m, s)
+    return string.format("%02d:%02d:%02d", math.floor(sec / 3600), math.floor((sec % 3600) / 60), sec % 60)
 end
 
 local function fmtMmSs(sec)
@@ -246,107 +367,54 @@ local function fmtMmSs(sec)
     return string.format("%02d:%02d", math.floor(sec / 60), sec % 60)
 end
 
+local function getServerNow()
+    local ok, t = pcall(function() return Workspace:GetServerTimeNow() end)
+    return (ok and type(t) == "number") and t or os.time()
+end
+
+local modTracker = { name = nil, mult = 0, endsAt = 0 }
+
 local function isBossActive()
     return ReplicatedStorage:GetAttribute("BossActive") == true
 end
 
-local function isBossEventFarmingNow()
-    return cfg.AutoBossEvent and isBossActive()
+local function isLuckyOniActive()
+    return ReplicatedStorage:GetAttribute("LuckyOniActive") == true
+end
+
+local function getAttrRemaining(attrName)
+    local e = tonumber(ReplicatedStorage:GetAttribute(attrName)) or 0
+    if e <= 0 then return 0 end
+    return math.max(0, e - getServerNow())
+end
+
+local function isCandyStormActive() return getAttrRemaining("CandyStormEnds") > 0 end
+local function isDiscoActive() return getAttrRemaining("DiscoEnds") > 0 end
+local function isBaldActive() return getAttrRemaining("BaldEnds") > 0 end
+
+local function isHighModActive()
+    if modTracker.name and (modTracker.endsAt == 0 or modTracker.endsAt > getServerNow()) then
+        return modTracker.mult >= (tonumber(cfg.ModifierMinMult) or 7)
+    end
+    return false
+end
+
+local function getActiveEventReason()
+    if cfg.AutoBossEvent and isBossActive() then return "BOSS EVENT" end
+    if cfg.AutoOniEvent and isLuckyOniActive() then return "LUCKY ONI" end
+    if cfg.AutoCandyStorm and isCandyStormActive() then return "CANDY STORM" end
+    if cfg.AutoModifierEvents and isHighModActive() then
+        return string.upper(tostring(modTracker.name)) .. " " .. tostring(modTracker.mult) .. "X"
+    end
+    return nil
 end
 
 local function isBlastFarmingActive()
-    return cfg.AutoBlast or isBossEventFarmingNow()
+    return cfg.AutoBlast or (getActiveEventReason() ~= nil)
 end
 
 -- ==========================================
--- REMOTES & MODULES
--- ==========================================
-local Rem = {}
-do
-    local Blast = Remotes and Remotes:WaitForChild("Blast", 8)
-    Rem.RequestBlastCharge = Blast and Blast:WaitForChild("RequestBlastCharge", 5)
-    Rem.BlastChargeStarted = Blast and Blast:WaitForChild("BlastChargeStarted", 5)
-    Rem.FireBlast = Blast and Blast:WaitForChild("FireBlast", 5)
-    Rem.BlastReveal = Blast and Blast:WaitForChild("BlastReveal", 5)
-    Rem.RevealComplete = Blast and Blast:WaitForChild("RevealComplete", 5)
-    Rem.BlastLanded = Blast and Blast:FindFirstChild("BlastLanded")
-
-    Rem.RingsSpawn = Remotes and Remotes:FindFirstChild("RingsSpawn", true)
-    Rem.RingHit = Remotes and Remotes:FindFirstChild("RingHit", true)
-
-    local ChaseProps = Remotes and Remotes:WaitForChild("ChaseProps", 5)
-    Rem.ChasePropsSpawn = ChaseProps and ChaseProps:FindFirstChild("Spawn")
-    Rem.ChasePropsHit = ChaseProps and ChaseProps:FindFirstChild("Hit")
-
-    local Boss = Remotes and Remotes:WaitForChild("Boss", 5)
-    Rem.BossFlightSpawn = Boss and Boss:FindFirstChild("FlightSpawn")
-    Rem.BossFlightHit = Boss and Boss:FindFirstChild("FlightHit")
-
-    local Totem = Remotes and Remotes:WaitForChild("Totem", 5)
-    Rem.DropPlay = Totem and Totem:WaitForChild("DropPlay", 5)
-    Rem.DropClaimed = Totem and Totem:WaitForChild("DropClaimed", 5)
-
-    local Zombie = Remotes and Remotes:WaitForChild("Zombie", 5)
-    Rem.ChaseVisualShow = Zombie and Zombie:FindFirstChild("ChaseVisualShow")
-    Rem.ChaseReady = Zombie and Zombie:FindFirstChild("ChaseReady")
-    Rem.PlayerRestore = Zombie and Zombie:FindFirstChild("PlayerRestore")
-
-    local Shops = Remotes and Remotes:WaitForChild("Shops", 5)
-    Rem.SellAll = Shops and Shops:FindFirstChild("SellAll")
-    Rem.ShopEquipBook = Shops and Shops:FindFirstChild("EquipBook")
-
-    local Bases = Remotes and Remotes:WaitForChild("Bases", 5)
-    Rem.CollectCash = Bases and Bases:FindFirstChild("CollectCash")
-    Rem.UpgradeBrainrot = Bases and Bases:FindFirstChild("UpgradeBrainrot")
-
-    local Training = Remotes and Remotes:WaitForChild("Training", 5)
-    Rem.TrainEquipBook = Training and Training:FindFirstChild("EquipBook")
-    Rem.ShowX2Button = Training and Training:FindFirstChild("ShowX2Button")
-    Rem.ClaimX2Bonus = Training and Training:FindFirstChild("ClaimX2Bonus")
-    Rem.BuyBook = (Training and Training:FindFirstChild("BuyBook"))
-        or (Shops and Shops:FindFirstChild("BuyBook"))
-        or (Remotes and Remotes:FindFirstChild("BuyBook", true))
-    Rem.BookShopResult = Remotes and Remotes:FindFirstChild("BookShopResult", true)
-
-    local Rebirth = Remotes and Remotes:WaitForChild("Rebirth", 5)
-    Rem.DoRebirth = Rebirth and Rebirth:FindFirstChild("DoRebirth")
-    Rem.RebirthDone = Rebirth and Rebirth:FindFirstChild("RebirthDone")
-    local Economy = Remotes and Remotes:FindFirstChild("Economy")
-    Rem.EconomyRebirth = Economy and Economy:FindFirstChild("Rebirth")
-
-    local Wheel = Remotes and Remotes:FindFirstChild("Wheel")
-    Rem.WheelRequestSpin = Wheel and Wheel:FindFirstChild("RequestSpin")
-    Rem.WheelSpinResult = Wheel and Wheel:FindFirstChild("SpinResult")
-    Rem.WheelSpinGranted = Wheel and Wheel:FindFirstChild("SpinGranted")
-    Rem.WheelUpdated = Wheel and Wheel:FindFirstChild("WheelUpdated")
-    Rem.GetWheelState = Wheel and Wheel:FindFirstChild("GetWheelState")
-
-    Rem.LuckyOni = Remotes and Remotes:FindFirstChild("LuckyOni")
-end
-
-local Mods = {}
-if ClientModules then
-    pcall(function() Mods.BlastClient = require(ClientModules:WaitForChild("BlastClient", 5)) end)
-    pcall(function() Mods.RevealClient = require(ClientModules:WaitForChild("RevealClient", 5)) end)
-    pcall(function() Mods.BlastPowerEdit = require(ClientModules:WaitForChild("BlastPowerEdit", 5)) end)
-    pcall(function()
-        local rbMod = ClientModules:FindFirstChild("RingsBarController", true)
-        if rbMod then Mods.RingsBar = require(rbMod) end
-    end)
-end
-if SharedConfig then
-    pcall(function() Mods.BookConfig = require(SharedConfig:WaitForChild("BookConfig", 5)) end)
-    pcall(function() Mods.RebirthConfig = require(SharedConfig:WaitForChild("RebirthConfig", 5)) end)
-    pcall(function() Mods.BrainrotData = require(SharedConfig:WaitForChild("BrainrotData", 5)) end)
-    pcall(function() Mods.BossEventConfig = require(SharedConfig:WaitForChild("BossEventConfig", 5)) end)
-    pcall(function()
-        local wc = SharedConfig:FindFirstChild("WheelConfig")
-        if wc then Mods.WheelConfig = require(wc) end
-    end)
-end
-
--- ==========================================
--- 1. BOOK TRAINING (PAUZEERT BIJ BOSS EVENT)
+-- 1. BOOK TRAINING (PAUZEERT BIJ ELK TOP-EVENT)
 -- ==========================================
 local equipBestBookNow, isHoldingBook
 do
@@ -445,8 +513,7 @@ do
     local function getCatalogBooks()
         if catalogBooks and #catalogBooks > 0 then return catalogBooks end
         if not Mods.BookConfig then return {} end
-        local list = {}
-        local sourceTbl = nil
+        local list, sourceTbl = {}, nil
         pcall(function()
             if Mods.BookConfig.GetAll then sourceTbl = Mods.BookConfig:GetAll()
             elseif type(Mods.BookConfig.Books) == "table" then sourceTbl = Mods.BookConfig.Books
@@ -495,10 +562,8 @@ do
                 if string.find(lc, "brain", 1, true) or string.find(lc, "power", 1, true) then canAfford = (bp >= book.price)
                 elseif string.find(lc, "cash", 1, true) or string.find(lc, "coin", 1, true) or string.find(lc, "money", 1, true) then canAfford = (cash >= book.price)
                 else canAfford = (cash >= book.price) or (bp >= book.price) end
-
                 if canAfford and (not failedBookTry[idStr] or (os.clock() - failedBookTry[idStr]) > 8) then
-                    lastBookBuyTick = os.clock()
-                    failedBookTry[idStr] = os.clock()
+                    lastBookBuyTick = os.clock(); failedBookTry[idStr] = os.clock()
                     pcall(function() Rem.BuyBook:FireServer(book.id) end)
                     task.delay(0.35, equipBestBookNow)
                     return
@@ -509,11 +574,7 @@ do
 
     if Rem.BookShopResult and Rem.BookShopResult:IsA("RemoteEvent") then
         bind(Rem.BookShopResult.OnClientEvent, function(ok)
-            if ok then
-                State.booksBought = State.booksBought + 1
-                State.lastSyncedBook = nil
-                task.delay(0.25, equipBestBookNow)
-            end
+            if ok then State.booksBought = State.booksBought + 1; State.lastSyncedBook = nil; task.delay(0.25, equipBestBookNow) end
         end)
     end
 
@@ -538,18 +599,13 @@ do
 
     if Rem.ShowX2Button then
         bind(Rem.ShowX2Button.OnClientEvent, function()
-            if cfg.AutoBookTrain and not isBlastFarmingActive() then
-                task.wait(0.06)
-                claimX2Multiplier()
-            end
+            if cfg.AutoBookTrain and not isBlastFarmingActive() then task.wait(0.06); claimX2Multiplier() end
         end)
     end
 
     bind(LocalPlayer.CharacterAdded, function()
         State.lastSyncedBook = nil
-        if cfg.AutoBookTrain and not isBlastFarmingActive() then
-            task.delay(0.4, equipBestBookNow)
-        end
+        if cfg.AutoBookTrain and not isBlastFarmingActive() then task.delay(0.4, equipBestBookNow) end
     end)
 
     task.spawn(function()
@@ -566,7 +622,7 @@ do
 end
 
 -- ==========================================
--- 2. DYNAMIC BONUS TRAININGZONE TP
+-- 2. DYNAMIC BONUS TRAININGZONE TP (X2 - X5 POWER EVENTS)
 -- ==========================================
 do
     local staticTrainingZones = Workspace:FindFirstChild("TrainingZones")
@@ -577,9 +633,8 @@ do
         if not inst or not inst.Parent then return false end
         if inst.Name == "TrainingZones" or inst == staticTrainingZones then return false end
         if staticTrainingZones and inst:IsDescendantOf(staticTrainingZones) then return false end
-        local ln = string.lower(inst.Name)
-        if string.find(ln, "trainingzone", 1, true) then return inst:IsA("BasePart") or inst:IsA("Model") end
-        return false
+        return string.find(string.lower(inst.Name), "trainingzone", 1, true) ~= nil
+            and (inst:IsA("BasePart") or inst:IsA("Model"))
     end
 
     local function cacheZoneTouches(zoneInst)
@@ -600,25 +655,20 @@ do
     end
 
     local function findSolidFloorY(x, startY, z, char)
-        local params = RaycastParams.new()
-        params.FilterType = Enum.RaycastFilterType.Exclude
-        local ignore = char and { char } or {}
-        params.FilterDescendantsInstances = ignore
+        local params = RaycastParams.new(); params.FilterType = Enum.RaycastFilterType.Exclude
+        local ignore = char and { char } or {}; params.FilterDescendantsInstances = ignore
         local curY = startY + 45
         for _ = 1, 8 do
             local hit = Workspace:Raycast(Vector3.new(x, curY, z), Vector3.new(0, -120, 0), params)
             if not hit then break end
             if hit.Instance and hit.Instance.CanCollide then return hit.Position.Y end
-            table.insert(ignore, hit.Instance)
-            params.FilterDescendantsInstances = ignore
-            curY = hit.Position.Y - 0.05
+            table.insert(ignore, hit.Instance); params.FilterDescendantsInstances = ignore; curY = hit.Position.Y - 0.05
         end
         return nil
     end
 
     local function isSpotClear(pos, char)
-        local overlap = OverlapParams.new()
-        overlap.FilterType = Enum.RaycastFilterType.Exclude
+        local overlap = OverlapParams.new(); overlap.FilterType = Enum.RaycastFilterType.Exclude
         overlap.FilterDescendantsInstances = char and { char } or {}
         for _, p in ipairs(Workspace:GetPartBoundsInBox(CFrame.new(pos), Vector3.new(2.6, 4.5, 2.6), overlap)) do
             if p:IsA("BasePart") and p.CanCollide then return false end
@@ -666,9 +716,7 @@ do
             if cfg.AutoTrainZoneTP and not isBlastFarmingActive() and not State.blastInFlight and zone and zone.Parent and hrp then
                 if isHoldingBook() then
                     if cachedTrainZoneObj ~= zone or not cachedTrainSafePos then
-                        cachedTrainZoneObj = zone
-                        cachedTrainSafePos = findSafeSpotInTrainZone(zone, char)
-                        cacheZoneTouches(zone)
+                        cachedTrainZoneObj = zone; cachedTrainSafePos = findSafeSpotInTrainZone(zone, char); cacheZoneTouches(zone)
                     end
                     if cachedTrainSafePos then
                         if not State.trainReturnCF then
@@ -709,8 +757,9 @@ do
                     end
                     State.trainReturnCF = nil
                 end
-                if isBossEventFarmingNow() then
-                    State.trainZoneStatus = "Gepauzeerd (Boss Event)"
+                local evReason = getActiveEventReason()
+                if evReason then
+                    State.trainZoneStatus = "Pauze (" .. evReason .. ")"
                 else
                     State.trainZoneStatus = (zone and zone.Parent) and ("Stand-by (" .. zone.Name .. ")") or "Geen actieve zone"
                 end
@@ -762,12 +811,7 @@ end
 
 task.spawn(function()
     while State.alive do
-        if cfg.AutoRebirth and canRebirthNow() then
-            triggerRebirthNow()
-            task.wait(1.5)
-        else
-            task.wait(1.0)
-        end
+        if cfg.AutoRebirth and canRebirthNow() then triggerRebirthNow(); task.wait(1.5) else task.wait(1.0) end
     end
 end)
 
@@ -784,11 +828,8 @@ do
         if not (model and model:IsA("Model")) then return end
         local slotKey = model:GetAttribute("SlotKey")
         if not slotKey then return end
-        if model:GetAttribute("OwnerUserId") == LocalPlayer.UserId then
-            ownedSlotsByKey[slotKey] = model
-        elseif ownedSlotsByKey[slotKey] == model then
-            ownedSlotsByKey[slotKey] = nil
-        end
+        if model:GetAttribute("OwnerUserId") == LocalPlayer.UserId then ownedSlotsByKey[slotKey] = model
+        elseif ownedSlotsByKey[slotKey] == model then ownedSlotsByKey[slotKey] = nil end
     end
 
     local function watchSlotModel(d)
@@ -803,25 +844,18 @@ do
 
     if activeBasesFolder then
         for _, d in ipairs(activeBasesFolder:GetDescendants()) do
-            if d:IsA("Model") and d:GetAttribute("SlotKey") then
-                watchSlotModel(d)
-            end
+            if d:IsA("Model") and d:GetAttribute("SlotKey") then watchSlotModel(d) end
         end
         bind(activeBasesFolder.DescendantAdded, function(d)
             if d:IsA("Model") then
                 task.defer(function()
-                    if State.alive and d.Parent and d:GetAttribute("SlotKey") then
-                        watchSlotModel(d)
-                    end
+                    if State.alive and d.Parent and d:GetAttribute("SlotKey") then watchSlotModel(d) end
                 end)
             end
         end)
         bind(activeBasesFolder.DescendantRemoving, function(d)
             if d:IsA("Model") then
-                if ownerConns[d] then
-                    pcall(function() ownerConns[d]:Disconnect() end)
-                    ownerConns[d] = nil
-                end
+                if ownerConns[d] then pcall(function() ownerConns[d]:Disconnect() end); ownerConns[d] = nil end
                 local slotKey = d:GetAttribute("SlotKey")
                 if slotKey and ownedSlotsByKey[slotKey] == d then ownedSlotsByKey[slotKey] = nil end
             end
@@ -835,8 +869,7 @@ do
             if slotModel and slotModel.Parent and slotModel:GetAttribute("OwnerUserId") == LocalPlayer.UserId then
                 if (tonumber(slotModel:GetAttribute("CashStored")) or 0) > 0 then
                     pcall(function() Rem.CollectCash:FireServer(slotKey) end)
-                    collected = collected + 1
-                    task.wait(0.04)
+                    collected = collected + 1; task.wait(0.04)
                 end
             end
         end
@@ -900,8 +933,7 @@ do
                             totalPlaced = totalPlaced + 1
                             local lvl = tonumber(placed:GetAttribute("Level")) or 1
                             local isMax = (lvl >= maxLvl)
-                            if isMax then
-                                totalMaxed = totalMaxed + 1
+                            if isMax then totalMaxed = totalMaxed + 1
                             elseif cfg.AutoUpgradeBrainrots and Rem.UpgradeBrainrot and Mods.BrainrotData then
                                 local cost = getBrainrotLevelCost(brainrotId, lvl)
                                 if cost < cheapestCost then cheapestCost = cost; cheapestItem = slotKey end
@@ -919,8 +951,7 @@ do
             local lines = {}
             for _, it in ipairs(slotList) do table.insert(lines, it.text) end
             State.slotLinesText = (#lines > 0) and table.concat(lines, "\n") or "Geen brainrots in base"
-            State.placedCount = totalPlaced
-            State.maxedCount = totalMaxed
+            State.placedCount = totalPlaced; State.maxedCount = totalMaxed
 
             if cfg.AutoUpgradeBrainrots and totalPlaced > 0 and totalMaxed >= totalPlaced then
                 cfg.AutoUpgradeBrainrots = false
@@ -929,56 +960,41 @@ do
                 local cash = tonumber(LocalPlayer:GetAttribute("Cash")) or 0
                 if cash >= cheapestCost then
                     pcall(function() Rem.UpgradeBrainrot:FireServer(cheapestItem) end)
-                    State.upgrades = State.upgrades + 1
-                    task.wait(0.25)
-                else
-                    task.wait(1.0)
-                end
-            else
-                task.wait(1.1)
-            end
+                    State.upgrades = State.upgrades + 1; task.wait(0.25)
+                else task.wait(1.0) end
+            else task.wait(1.1) end
         end
     end)
 end
 
 -- ==========================================
--- 5. SERVER-SYNCED BOSS BALLS + EVENT SWITCH
+-- 5. BOSS + LUCKY ONI + MODIFIER EVENTS TRACKING
 -- ==========================================
-local bossGround = {
-    runId = nil,
-    balls = {},
-    active = false,
-    preferredDir = nil,
-    lastStepTick = 0,
-}
+local bossGround = { runId = nil, balls = {}, active = false, preferredDir = nil, lastStepTick = 0 }
 local bossAir = { balls = {} }
+local oniAir = { fruits = {} }
 
 local function countGroundBallsLeft()
     local n = 0
-    for _, b in pairs(bossGround.balls) do
-        if not b.hit then n = n + 1 end
-    end
+    for _, b in pairs(bossGround.balls) do if not b.hit then n = n + 1 end end
     return n
 end
 
-local function countAirBallsLeft()
+local function countAirTargetsLeft()
     local n = 0
-    for _, b in ipairs(bossAir.balls) do
-        if not b.consumed then n = n + 1 end
-    end
+    for _, b in ipairs(bossAir.balls) do if not b.consumed then n = n + 1 end end
+    for _, f in ipairs(oniAir.fruits) do if not f.consumed then n = n + 1 end end
     return n
 end
 
 local function stopBossGround()
     table.clear(bossGround.balls)
-    bossGround.runId = nil
-    bossGround.active = false
+    bossGround.runId = nil; bossGround.active = false
 end
 
-local function engageBossEventMode()
-    if not (cfg.AutoBossEvent and isBossActive()) then return end
+local function engageEventMode(reason)
+    if not reason then return end
     if not State.pendingEventReturn then
-        State.bossEventsJoined = State.bossEventsJoined + 1
         State.pendingEventReturn = true
         if not State.eventReturnCF then
             local char = LocalPlayer.Character
@@ -993,24 +1009,24 @@ local function engageBossEventMode()
         State.needsZoneReset = true
         State.forceHardReset = false
     end
+    if State.lastEventReason ~= reason then
+        State.lastEventReason = reason
+        if reason == "BOSS EVENT" then State.bossEventsJoined = State.bossEventsJoined + 1
+        elseif reason == "LUCKY ONI" then State.oniEventsJoined = State.oniEventsJoined + 1
+        elseif reason ~= "CANDY STORM" then State.modEventsJoined = State.modEventsJoined + 1 end
+    end
 end
 
 local function isBlockingWallHit(hit)
     if not (hit and hit.Instance) then return false end
-    local inst = hit.Instance
-    local ln = string.lower(inst.Name)
-    if string.find(ln, "bossprop", 1, true) or string.find(ln, "pickup", 1, true) then
-        return false
-    end
-    if string.find(ln, "lava", 1, true) or string.find(ln, "wall", 1, true) then
-        return true
-    end
-    return inst.CanCollide and hit.Normal.Y < 0.55
+    local ln = string.lower(hit.Instance.Name)
+    if string.find(ln, "bossprop", 1, true) or string.find(ln, "pickup", 1, true) then return false end
+    if string.find(ln, "lava", 1, true) or string.find(ln, "wall", 1, true) then return true end
+    return hit.Instance.CanCollide and hit.Normal.Y < 0.55
 end
 
 local function rayCheckWall(origin, flatDir, dist, char)
-    local params = RaycastParams.new()
-    params.FilterType = Enum.RaycastFilterType.Exclude
+    local params = RaycastParams.new(); params.FilterType = Enum.RaycastFilterType.Exclude
     params.FilterDescendantsInstances = char and { char } or {}
     local hit = Workspace:Raycast(origin + Vector3.new(0, 1.5, 0), flatDir * dist, params)
     if isBlockingWallHit(hit) then return hit end
@@ -1020,30 +1036,17 @@ local function rayCheckWall(origin, flatDir, dist, char)
 end
 
 local function findAvoidDir(origin, desiredFlatDir, dist, char)
-    local hit = rayCheckWall(origin, desiredFlatDir, dist, char)
-    if not hit then return desiredFlatDir, false, false end
-
+    if not rayCheckWall(origin, desiredFlatDir, dist, char) then return desiredFlatDir, false, false end
     local bestDir, bestScore = nil, -math.huge
     for _, deg in ipairs({ 35, -35, 60, -60, 85, -85 }) do
-        local rad = math.rad(deg)
-        local cs, sn = math.cos(rad), math.sin(rad)
-        local cand = Vector3.new(
-            desiredFlatDir.X * cs - desiredFlatDir.Z * sn,
-            0,
-            desiredFlatDir.X * sn + desiredFlatDir.Z * cs
-        ).Unit
+        local rad = math.rad(deg); local cs, sn = math.cos(rad), math.sin(rad)
+        local cand = Vector3.new(desiredFlatDir.X * cs - desiredFlatDir.Z * sn, 0, desiredFlatDir.X * sn + desiredFlatDir.Z * cs).Unit
         if not rayCheckWall(origin, cand, dist + 2, char) then
             local sc = cand:Dot(desiredFlatDir)
-            if sc > bestScore then
-                bestScore = sc
-                bestDir = cand
-            end
+            if sc > bestScore then bestScore = sc; bestDir = cand end
         end
     end
-
-    if bestDir then
-        return bestDir, true, false
-    end
+    if bestDir then return bestDir, true, false end
     return desiredFlatDir, true, true
 end
 
@@ -1055,7 +1058,6 @@ local function stepBossGroundMagnet()
 
     local now = os.clock()
     if now - bossGround.lastStepTick < TUNING.BossBallStepInterval then return end
-    bossGround.lastStepTick = now
 
     local char = LocalPlayer.Character
     local hrp = char and char:FindFirstChild("HumanoidRootPart")
@@ -1075,13 +1077,10 @@ local function stepBossGroundMagnet()
         if not b.hit and not (b.visitedAt and (now - b.visitedAt) < TUNING.BossBallVisitedCooldown) then
             local delta = b.pos - myPos
             if math.abs(delta.Y) <= TUNING.BossBallMaxHeightDiff then
-                local flat = Vector3.new(delta.X, 0, delta.Z)
-                local dist = flat.Magnitude
-                if dist <= TUNING.BossBallTouchRadius then
-                    b.visitedAt = now
+                local flat = Vector3.new(delta.X, 0, delta.Z); local dist = flat.Magnitude
+                if dist <= TUNING.BossBallTouchRadius then b.visitedAt = now
                 elseif dist < bestDist and (State.bossRunActive or flat:Dot(runDir) >= -TUNING.BossBallBackTolerance) then
-                    bestDist = dist
-                    bestBall = b
+                    bestDist = dist; bestBall = b
                 end
             end
         end
@@ -1089,60 +1088,44 @@ local function stepBossGroundMagnet()
 
     if bestBall then
         local delta = bestBall.pos - myPos
-        local flat = Vector3.new(delta.X, 0, delta.Z)
-        local dist = flat.Magnitude
+        local flat = Vector3.new(delta.X, 0, delta.Z); local dist = flat.Magnitude
         if dist > 0.5 then
-            local stepLen = math.min(TUNING.BossBallMaxStep, dist)
-            local stepDir = flat.Unit
-            if cfg.BossAvoidWalls and rayCheckWall(myPos, stepDir, stepLen + 2, char) then
-                return
-            end
-            local targetPos = Vector3.new(
-                myPos.X + stepDir.X * stepLen,
-                myPos.Y,
-                myPos.Z + stepDir.Z * stepLen
-            )
-            hrp.CFrame = CFrame.new(targetPos) * hrp.CFrame.Rotation
-            if (dist - stepLen) <= TUNING.BossBallTouchRadius then
-                bestBall.visitedAt = now
-            end
+            local stepLen = math.min(TUNING.BossBallMaxStep, dist); local stepDir = flat.Unit
+            if cfg.BossAvoidWalls and rayCheckWall(myPos, stepDir, stepLen + 2, char) then return end
+            bossGround.lastStepTick = now
+            hrp.CFrame = CFrame.new(myPos.X + stepDir.X * stepLen, myPos.Y, myPos.Z + stepDir.Z * stepLen) * hrp.CFrame.Rotation
+            if (dist - stepLen) <= TUNING.BossBallTouchRadius then bestBall.visitedAt = now end
         end
     end
 end
 bind(RunService.Heartbeat, stepBossGroundMagnet)
 
+-- Boss ground/air listeners
 if Rem.ChasePropsSpawn and Rem.ChasePropsSpawn:IsA("RemoteEvent") then
     bind(Rem.ChasePropsSpawn.OnClientEvent, function(runId, propList)
         stopBossGround()
         if type(propList) ~= "table" then return end
         local collectId = Mods.BossEventConfig and Mods.BossEventConfig.Collect and Mods.BossEventConfig.Collect.Id
-        bossGround.runId = runId
-        local count = 0
+        bossGround.runId = runId; local count = 0
         for idx, item in ipairs(propList) do
             if type(item) == "table" and typeof(item[2]) == "Vector3" and (not collectId or item[1] == collectId) then
-                bossGround.balls[idx] = { pos = item[2], hit = false, visitedAt = nil }
-                count = count + 1
+                bossGround.balls[idx] = { pos = item[2], hit = false, visitedAt = nil }; count = count + 1
             end
         end
         bossGround.active = (count > 0)
     end)
 end
-
 if Rem.ChasePropsHit and Rem.ChasePropsHit:IsA("RemoteEvent") then
     bind(Rem.ChasePropsHit.OnClientEvent, function(runId, idx)
-        if runId == bossGround.runId and bossGround.balls[idx] then
-            if not bossGround.balls[idx].hit then
-                bossGround.balls[idx].hit = true
-                State.bossGroundHits = State.bossGroundHits + 1
-                State.bossBallsHit = State.bossBallsHit + 1
-            end
+        if runId == bossGround.runId and bossGround.balls[idx] and not bossGround.balls[idx].hit then
+            bossGround.balls[idx].hit = true
+            State.bossGroundHits = State.bossGroundHits + 1; State.bossBallsHit = State.bossBallsHit + 1
         end
     end)
 end
-
 if Rem.BossFlightSpawn and Rem.BossFlightSpawn:IsA("RemoteEvent") then
     bind(Rem.BossFlightSpawn.OnClientEvent, function(posList)
-        bossAir.balls = {}
+        oniAir.fruits = oniAir.fruits; bossAir.balls = {}
         if type(posList) == "table" then
             for i, p in ipairs(posList) do
                 if typeof(p) == "Vector3" then
@@ -1152,584 +1135,600 @@ if Rem.BossFlightSpawn and Rem.BossFlightSpawn:IsA("RemoteEvent") then
         end
     end)
 end
-
 if Rem.BossFlightHit and Rem.BossFlightHit:IsA("RemoteEvent") then
     bind(Rem.BossFlightHit.OnClientEvent, function(idx)
         if bossAir.balls[idx] and not bossAir.balls[idx].consumed then
             bossAir.balls[idx].consumed = true
-            State.bossAirHits = State.bossAirHits + 1
-            State.bossBallsHit = State.bossBallsHit + 1
+            State.bossAirHits = State.bossAirHits + 1; State.bossBallsHit = State.bossBallsHit + 1
         end
     end)
+end
+
+-- LuckyOni air fruit listeners (defensief voor meerdere payload-vormen)
+do
+    local function extractFruitPositions(a, b)
+        local list = (type(b) == "table" and #b > 0) and b or ((type(a) == "table") and a or nil)
+        if not list then return end
+        oniAir.fruits = {}
+        for i, item in ipairs(list) do
+            local pos = nil
+            if typeof(item) == "Vector3" then pos = item
+            elseif type(item) == "table" then
+                if typeof(item.Position) == "Vector3" then pos = item.Position
+                elseif typeof(item.pos) == "Vector3" then pos = item.pos
+                elseif typeof(item[2]) == "Vector3" then pos = item[2]
+                elseif typeof(item[1]) == "Vector3" then pos = item[1] end
+            end
+            if pos then
+                oniAir.fruits[i] = { Position = pos, MoveAmp = 0, MoveSpeedHz = 0, MovePhase = 0, consumed = false }
+            end
+        end
+    end
+    if Rem.OniFruitsSpawn and Rem.OniFruitsSpawn:IsA("RemoteEvent") then
+        bind(Rem.OniFruitsSpawn.OnClientEvent, extractFruitPositions)
+    end
+    if Rem.OniFruitHit and Rem.OniFruitHit:IsA("RemoteEvent") then
+        bind(Rem.OniFruitHit.OnClientEvent, function(a, b)
+            local idx = (type(b) == "number") and b or ((type(a) == "number") and a or nil)
+            if idx and oniAir.fruits[idx] and not oniAir.fruits[idx].consumed then
+                oniAir.fruits[idx].consumed = true
+                State.oniFruitsHit = State.oniFruitsHit + 1
+            else
+                State.oniFruitsHit = State.oniFruitsHit + 1
+            end
+        end)
+    end
+end
+
+-- Modifier Events tracker (via Remotes.Events + nieuw gespawnde WS-events)
+do
+    local MOD_MULTS = {
+        undead = 10, toxic = 9, lava = 8, volcano = 8, electric = 7.5,
+        hacker = 7, virus = 7, taco = 7, ghost = 5, shadow = 5,
+        rainbow = 4, void = 3, candy = 2.5, diamond = 2, gold = 1.5, golden = 1.5,
+    }
+    local function resolveModInfo(str)
+        if type(str) ~= "string" then return nil, 0 end
+        local ls = string.lower(str)
+        if string.find(ls, "boss", 1, true) or string.find(ls, "oni", 1, true) or string.find(ls, "wheel", 1, true) then
+            return nil, 0
+        end
+        for key, mult in pairs(MOD_MULTS) do
+            if string.find(ls, key, 1, true) then return key:sub(1,1):upper() .. key:sub(2), mult end
+        end
+        return nil, 0
+    end
+    local function ingestEventPayload(...)
+        local args = { ... }
+        local foundName, foundMult, endsAt = nil, 0, 0
+        local function scan(v, d)
+            if d > 2 then return end
+            local t = type(v)
+            if t == "string" and not foundName then
+                local n, m = resolveModInfo(v); if n then foundName = n; foundMult = m end
+            elseif t == "number" and v > 1000000000 then
+                endsAt = v
+            elseif t == "table" then
+                for k, val in pairs(v) do
+                    if type(k) == "string" and string.find(string.lower(k), "end", 1, true) and type(val) == "number" and val > 1000000000 then
+                        endsAt = val
+                    end
+                    scan(val, d + 1)
+                end
+            end
+        end
+        for _, a in ipairs(args) do scan(a, 0) end
+        if foundName then
+            modTracker.name = foundName; modTracker.mult = foundMult
+            modTracker.endsAt = (endsAt > 0) and endsAt or (getServerNow() + 300)
+        end
+    end
+    if Rem.EvStarted and Rem.EvStarted:IsA("RemoteEvent") then bind(Rem.EvStarted.OnClientEvent, ingestEventPayload) end
+    if Rem.EvSync and Rem.EvSync:IsA("RemoteEvent") then bind(Rem.EvSync.OnClientEvent, ingestEventPayload) end
+    if Rem.EvEnded and Rem.EvEnded:IsA("RemoteEvent") then
+        bind(Rem.EvEnded.OnClientEvent, function(...)
+            local a = { ... }
+            if #a == 0 or (type(a[1]) == "string" and modTracker.name and string.find(string.lower(a[1]), string.lower(modTracker.name), 1, true)) then
+                modTracker.name = nil; modTracker.mult = 0; modTracker.endsAt = 0
+            end
+        end)
+    end
+    bind(Workspace.ChildAdded, function(ch)
+        if ch:IsA("Model") or ch:IsA("Folder") then
+            local n, m = resolveModInfo(ch.Name)
+            if n and m >= 7 then
+                modTracker.name = n; modTracker.mult = m; modTracker.endsAt = getServerNow() + 300
+            end
+        end
+    end)
+    if Rem.EvRequestSync and Rem.EvRequestSync:IsA("RemoteEvent") then
+        task.defer(function() pcall(function() Rem.EvRequestSync:FireServer() end) end)
+    end
 end
 
 bind(ReplicatedStorage:GetAttributeChangedSignal("BossActive"), function()
     if isBossActive() then
-        engageBossEventMode()
+        local r = getActiveEventReason(); if r then engageEventMode(r) end
     else
-        stopBossGround()
-        bossAir.balls = {}
+        stopBossGround(); bossAir.balls = {}
+    end
+end)
+bind(ReplicatedStorage:GetAttributeChangedSignal("LuckyOniActive"), function()
+    if isLuckyOniActive() then
+        local r = getActiveEventReason(); if r then engageEventMode(r) end
+    else
+        oniAir.fruits = {}
     end
 end)
 
 -- ==========================================
--- 6. AUTO BLAST + BOSS EVENT FARM + WALL AVOID (v3.6)
+-- 6 & 7. AUTO BLAST + BOSS SWEEP + CUTSCENE SKIP (in do-scope voor 200-local limiet)
 -- ==========================================
-local ringSteer = {
-    rings = {},
-    spawnTime = 0,
-    autoDir = 0,
-    prevSide = nil,
-    prevClock = 0,
-    smoothLatVel = 0,
-    origGetSteerDir = nil,
-    origUpdateBar = nil,
-}
+do
+    local ringSteer = { rings = {}, spawnTime = 0, autoDir = 0, prevSide = nil, prevClock = 0, smoothLatVel = 0 }
 
-if Rem.RingsSpawn and Rem.RingsSpawn:IsA("RemoteEvent") then
-    bind(Rem.RingsSpawn.OnClientEvent, function(list, _, serverT)
-        ringSteer.rings = {}
-        ringSteer.spawnTime = serverT or Workspace:GetServerTimeNow()
-        ringSteer.autoDir = 0
-        ringSteer.prevSide = nil
-        ringSteer.smoothLatVel = 0
-        if type(list) == "table" then
-            for i, item in ipairs(list) do
-                if type(item) == "table" and item.Position then
-                    ringSteer.rings[i] = {
-                        Position = item.Position,
-                        MoveAmp = tonumber(item.MoveAmp) or 0,
-                        MoveSpeedHz = tonumber(item.MoveSpeedHz) or 0,
-                        MovePhase = tonumber(item.MovePhase) or 0,
-                        consumed = false,
-                    }
+    if Rem.RingsSpawn and Rem.RingsSpawn:IsA("RemoteEvent") then
+        bind(Rem.RingsSpawn.OnClientEvent, function(list, _, serverT)
+            ringSteer.rings = {}; ringSteer.spawnTime = serverT or getServerNow()
+            ringSteer.autoDir = 0; ringSteer.prevSide = nil; ringSteer.smoothLatVel = 0
+            if type(list) == "table" then
+                for i, item in ipairs(list) do
+                    if type(item) == "table" and item.Position then
+                        ringSteer.rings[i] = {
+                            Position = item.Position,
+                            MoveAmp = tonumber(item.MoveAmp) or 0,
+                            MoveSpeedHz = tonumber(item.MoveSpeedHz) or 0,
+                            MovePhase = tonumber(item.MovePhase) or 0,
+                            consumed = false,
+                        }
+                    end
                 end
             end
-        end
-    end)
-end
-
-if Rem.RingHit and Rem.RingHit:IsA("RemoteEvent") then
-    bind(Rem.RingHit.OnClientEvent, function(idx)
-        State.ringsHit = State.ringsHit + 1
-        if ringSteer.rings[idx] then ringSteer.rings[idx].consumed = true end
-    end)
-end
-
-if Rem.BlastLanded and Rem.BlastLanded:IsA("RemoteEvent") then
-    bind(Rem.BlastLanded.OnClientEvent, function()
-        ringSteer.rings = {}
-        bossAir.balls = {}
-        ringSteer.autoDir = 0
-        ringSteer.prevSide = nil
-        ringSteer.smoothLatVel = 0
-    end)
-end
-
-if Mods.RingsBar then
-    ringSteer.origGetSteerDir = Mods.RingsBar.GetSteerDir
-    ringSteer.origUpdateBar = Mods.RingsBar.UpdateBar
-
-    Mods.RingsBar.GetSteerDir = function()
-        if State.alive and isBlastFarmingActive() and (#ringSteer.rings > 0 or #bossAir.balls > 0) then
-            return ringSteer.autoDir
-        end
-        if ringSteer.origGetSteerDir then return ringSteer.origGetSteerDir() end
-        return 0
+        end)
+    end
+    if Rem.RingHit and Rem.RingHit:IsA("RemoteEvent") then
+        bind(Rem.RingHit.OnClientEvent, function(idx)
+            State.ringsHit = State.ringsHit + 1
+            if ringSteer.rings[idx] then ringSteer.rings[idx].consumed = true end
+        end)
+    end
+    if Rem.BlastLanded and Rem.BlastLanded:IsA("RemoteEvent") then
+        bind(Rem.BlastLanded.OnClientEvent, function()
+            ringSteer.rings = {}; bossAir.balls = {}; oniAir.fruits = {}
+            ringSteer.autoDir = 0; ringSteer.prevSide = nil; ringSteer.smoothLatVel = 0
+        end)
     end
 
-    Mods.RingsBar.UpdateBar = function(curPos, launchForward, extra)
-        if State.alive and isBlastFarmingActive() and curPos and (#ringSteer.rings > 0 or #bossAir.balls > 0) then
-            local fwd = (launchForward and launchForward.Magnitude > 0.01) and launchForward.Unit or Vector3.new(0, 0, 1)
-            local rightVec = fwd:Cross(Vector3.new(0, 1, 0))
-            rightVec = (rightVec.Magnitude > 0.01) and rightVec.Unit or Vector3.new(-1, 0, 0)
+    if Mods.RingsBar then
+        Hooks.origGetSteerDir = Mods.RingsBar.GetSteerDir
+        Hooks.origUpdateBar = Mods.RingsBar.UpdateBar
 
-            local bestTarget, bestFwd = nil, math.huge
-            for _, r in ipairs(ringSteer.rings) do
-                if not r.consumed then
-                    local fd = (r.Position - curPos):Dot(fwd)
-                    if fd > 1 and fd < bestFwd then bestFwd = fd; bestTarget = r end
-                end
+        Mods.RingsBar.GetSteerDir = function()
+            if State.alive and isBlastFarmingActive() and (#ringSteer.rings > 0 or #bossAir.balls > 0 or #oniAir.fruits > 0) then
+                return ringSteer.autoDir
             end
-            if cfg.BossBallMagnet then
-                for _, b in ipairs(bossAir.balls) do
-                    if not b.consumed then
-                        local fd = (b.Position - curPos):Dot(fwd)
-                        if fd > 1 and fd < bestFwd then bestFwd = fd; bestTarget = b end
+            if Hooks.origGetSteerDir then return Hooks.origGetSteerDir() end
+            return 0
+        end
+
+        Mods.RingsBar.UpdateBar = function(curPos, launchForward, extra)
+            if State.alive and isBlastFarmingActive() and curPos and (#ringSteer.rings > 0 or #bossAir.balls > 0 or #oniAir.fruits > 0) then
+                local fwd = (launchForward and launchForward.Magnitude > 0.01) and launchForward.Unit or Vector3.new(0, 0, 1)
+                local rightVec = fwd:Cross(Vector3.new(0, 1, 0))
+                rightVec = (rightVec.Magnitude > 0.01) and rightVec.Unit or Vector3.new(-1, 0, 0)
+
+                local bestTarget, bestFwd = nil, math.huge
+                -- Prioriteit: LuckyOni fruit (tijdens Oni event) of dichtstbijzijnde ring/boss-bal
+                if cfg.AutoOniEvent and #oniAir.fruits > 0 then
+                    for _, f in ipairs(oniAir.fruits) do
+                        if not f.consumed then
+                            local fd = (f.Position - curPos):Dot(fwd)
+                            if fd > 1 and fd < bestFwd then bestFwd = fd; bestTarget = f end
+                        end
                     end
                 end
-            end
-
-            if bestTarget then
-                local targetPos = bestTarget.Position
-                if bestTarget.MoveAmp > 0 and bestTarget.MoveSpeedHz > 0 then
-                    local srvNow = Workspace:GetServerTimeNow() + 0.06
-                    local ph = (srvNow - ringSteer.spawnTime) * (6.283185307179586 * bestTarget.MoveSpeedHz) + bestTarget.MovePhase
-                    targetPos = targetPos + rightVec * (bestTarget.MoveAmp * math.sin(ph))
-                end
-
-                local now = os.clock()
-                local curSide = curPos:Dot(rightVec)
-                if ringSteer.prevSide ~= nil then
-                    local dt = now - ringSteer.prevClock
-                    if dt > 0.002 and dt < 0.25 then
-                        local instVel = math.clamp((curSide - ringSteer.prevSide) / dt, -30, 30)
-                        ringSteer.smoothLatVel = ringSteer.smoothLatVel + (instVel - ringSteer.smoothLatVel) * 0.45
+                for _, r in ipairs(ringSteer.rings) do
+                    if not r.consumed then
+                        local fd = (r.Position - curPos):Dot(fwd)
+                        if fd > 1 and fd < bestFwd then bestFwd = fd; bestTarget = r end
                     end
                 end
-                ringSteer.prevSide = curSide
-                ringSteer.prevClock = now
+                if cfg.BossBallMagnet then
+                    for _, b in ipairs(bossAir.balls) do
+                        if not b.consumed then
+                            local fd = (b.Position - curPos):Dot(fwd)
+                            if fd > 1 and fd < bestFwd then bestFwd = fd; bestTarget = b end
+                        end
+                    end
+                end
 
-                local err = (targetPos - curPos):Dot(rightVec)
-                local predErr = err - (ringSteer.smoothLatVel / 11)
-                if predErr > 1.0 then ringSteer.autoDir = 1
-                elseif predErr < -1.0 then ringSteer.autoDir = -1
-                else ringSteer.autoDir = 0 end
+                if bestTarget then
+                    local targetPos = bestTarget.Position
+                    if bestTarget.MoveAmp > 0 and bestTarget.MoveSpeedHz > 0 then
+                        local srvNow = getServerNow() + 0.06
+                        local ph = (srvNow - ringSteer.spawnTime) * (6.283185307179586 * bestTarget.MoveSpeedHz) + bestTarget.MovePhase
+                        targetPos = targetPos + rightVec * (bestTarget.MoveAmp * math.sin(ph))
+                    end
+                    local now = os.clock(); local curSide = curPos:Dot(rightVec)
+                    if ringSteer.prevSide ~= nil then
+                        local dt = now - ringSteer.prevClock
+                        if dt > 0.002 and dt < 0.25 then
+                            local instVel = math.clamp((curSide - ringSteer.prevSide) / dt, -30, 30)
+                            ringSteer.smoothLatVel = ringSteer.smoothLatVel + (instVel - ringSteer.smoothLatVel) * 0.45
+                        end
+                    end
+                    ringSteer.prevSide = curSide; ringSteer.prevClock = now
+                    local predErr = (targetPos - curPos):Dot(rightVec) - (ringSteer.smoothLatVel / 11)
+                    if predErr > 1.0 then ringSteer.autoDir = 1
+                    elseif predErr < -1.0 then ringSteer.autoDir = -1
+                    else ringSteer.autoDir = 0 end
+                else
+                    ringSteer.autoDir = 0
+                end
             else
                 ringSteer.autoDir = 0
             end
-        else
-            ringSteer.autoDir = 0
+            if Hooks.origUpdateBar then return Hooks.origUpdateBar(curPos, launchForward, extra) end
         end
-
-        if ringSteer.origUpdateBar then return ringSteer.origUpdateBar(curPos, launchForward, extra) end
     end
-end
 
-local cachedBlastPart = nil
-local function getBlastPart()
-    if cachedBlastPart and cachedBlastPart.Parent then return cachedBlastPart end
-    local zones = Workspace:FindFirstChild("Zones")
-    local blastZone = zones and zones:FindFirstChild("BlastZone")
-    local exactPart = blastZone and blastZone:FindFirstChild("BlastPart")
-    if exactPart and exactPart:IsA("BasePart") then cachedBlastPart = exactPart; return exactPart end
-    for _, obj in ipairs(Workspace:GetDescendants()) do
-        if obj:IsA("BasePart") and string.lower(obj.Name) == "blastpart" then cachedBlastPart = obj; return obj end
+    local cachedBlastPart = nil
+    local function getBlastPart()
+        if cachedBlastPart and cachedBlastPart.Parent then return cachedBlastPart end
+        local zones = Workspace:FindFirstChild("Zones")
+        local bz = zones and zones:FindFirstChild("BlastZone")
+        local exact = bz and bz:FindFirstChild("BlastPart")
+        if exact and exact:IsA("BasePart") then cachedBlastPart = exact; return exact end
+        for _, obj in ipairs(Workspace:GetDescendants()) do
+            if obj:IsA("BasePart") and string.lower(obj.Name) == "blastpart" then cachedBlastPart = obj; return obj end
+        end
+        return nil
     end
-    return nil
-end
 
-local function getSafeSlopeCFrame(targetPos, ignoreChar, extraHeight)
-    local params = RaycastParams.new()
-    params.FilterType = Enum.RaycastFilterType.Exclude
-    local ignoreList = {}
-    if ignoreChar then table.insert(ignoreList, ignoreChar) end
-    local blastPart = getBlastPart()
-    if blastPart and not blastPart.CanCollide then table.insert(ignoreList, blastPart) end
-    params.FilterDescendantsInstances = ignoreList
-    local hit = Workspace:Raycast(targetPos + Vector3.new(0, 35, 0), Vector3.new(0, -90, 0), params)
-    local h = extraHeight or 4.5
-    if hit then return CFrame.new(hit.Position + Vector3.new(0, h, 0)) end
-    return CFrame.new(targetPos + Vector3.new(0, h + 2, 0))
-end
+    local function getSafeSlopeCFrame(targetPos, ignoreChar, extraHeight)
+        local params = RaycastParams.new(); params.FilterType = Enum.RaycastFilterType.Exclude
+        local ignoreList = {}; if ignoreChar then table.insert(ignoreList, ignoreChar) end
+        local bp = getBlastPart(); if bp and not bp.CanCollide then table.insert(ignoreList, bp) end
+        params.FilterDescendantsInstances = ignoreList
+        local hit = Workspace:Raycast(targetPos + Vector3.new(0, 35, 0), Vector3.new(0, -90, 0), params)
+        local h = extraHeight or 4.5
+        if hit then return CFrame.new(hit.Position + Vector3.new(0, h, 0)) end
+        return CFrame.new(targetPos + Vector3.new(0, h + 2, 0))
+    end
 
-local function cycleOutAndBackInZone()
-    local char = LocalPlayer.Character
-    local hrp = char and char:FindFirstChild("HumanoidRootPart")
-    local hum = char and char:FindFirstChildOfClass("Humanoid")
-    local zonePart = getBlastPart()
-    if not (hrp and zonePart) then return end
+    local function cycleOutAndBackInZone()
+        local char = LocalPlayer.Character
+        local hrp = char and char:FindFirstChild("HumanoidRootPart")
+        local hum = char and char:FindFirstChildOfClass("Humanoid")
+        local zonePart = getBlastPart()
+        if not (hrp and zonePart) then return end
 
-    local halfExtent = math.max(zonePart.Size.X, zonePart.Size.Z) * 0.5 + 6
-    local outDir = -zonePart.CFrame.LookVector
-    local outsideCF = getSafeSlopeCFrame(zonePart.Position + (outDir * halfExtent), char, 4.5)
+        local halfExtent = math.max(zonePart.Size.X, zonePart.Size.Z) * 0.5 + 6
+        hrp.AssemblyLinearVelocity = Vector3.zero
+        hrp.CFrame = getSafeSlopeCFrame(zonePart.Position - (zonePart.CFrame.LookVector * halfExtent), char, 4.5)
+        if firetouchinterest then pcall(function() firetouchinterest(hrp, zonePart, 1) end) end
+        task.wait(TUNING.BlastZoneCycleWait)
 
-    hrp.AssemblyLinearVelocity = Vector3.zero
-    hrp.CFrame = outsideCF
-    if firetouchinterest then pcall(function() firetouchinterest(hrp, zonePart, 1) end) end
-    task.wait(TUNING.BlastZoneCycleWait)
-
-    local targetInsideCF = getSafeSlopeCFrame(zonePart.Position, char, 4.5)
-    if hum and hum.WalkSpeed > 0 then
-        hum.Sit = false; hum.PlatformStand = false; hum:MoveTo(targetInsideCF.Position)
-        local t0, lastPos = os.clock(), hrp.Position
-        while State.alive and LocalPlayer:GetAttribute("InBlastZone") ~= true and os.clock() - t0 < 1.4 do
+        local insideCF = getSafeSlopeCFrame(zonePart.Position, char, 4.5)
+        if hum and hum.WalkSpeed > 0 then
+            hum.Sit = false; hum.PlatformStand = false; hum:MoveTo(insideCF.Position)
+            local t0, lastPos = os.clock(), hrp.Position
+            while State.alive and LocalPlayer:GetAttribute("InBlastZone") ~= true and os.clock() - t0 < 1.4 do
+                task.wait(0.15)
+                if (hrp.Position - lastPos).Magnitude < 0.4 then hum.Jump = true; hum:MoveTo(insideCF.Position) end
+                lastPos = hrp.Position
+            end
+        end
+        if State.alive and LocalPlayer:GetAttribute("InBlastZone") ~= true then
+            hrp.AssemblyLinearVelocity = Vector3.zero; hrp.CFrame = getSafeSlopeCFrame(zonePart.Position, char, 5.5)
+            if firetouchinterest then pcall(function() firetouchinterest(hrp, zonePart, 0) end) end
             task.wait(0.15)
-            if (hrp.Position - lastPos).Magnitude < 0.4 then hum.Jump = true; hum:MoveTo(targetInsideCF.Position) end
-            lastPos = hrp.Position
         end
     end
 
-    if State.alive and LocalPlayer:GetAttribute("InBlastZone") ~= true then
-        hrp.AssemblyLinearVelocity = Vector3.zero
-        hrp.CFrame = getSafeSlopeCFrame(zonePart.Position, char, 5.5)
-        if firetouchinterest then pcall(function() firetouchinterest(hrp, zonePart, 0) end) end
-        task.wait(0.15)
-    end
-end
-
-local function ensureInBlastZone()
-    if LocalPlayer:GetAttribute("InBlastZone") == true then return true end
-    local char = LocalPlayer.Character
-    local hrp = char and char:FindFirstChild("HumanoidRootPart")
-    local hum = char and char:FindFirstChildOfClass("Humanoid")
-    local zonePart = getBlastPart()
-    if hrp and zonePart then
-        if hum then hum.Sit = false; hum.PlatformStand = false end
-        hrp.AssemblyLinearVelocity = Vector3.zero
-        hrp.CFrame = getSafeSlopeCFrame(zonePart.Position, char, 5.5)
-        if firetouchinterest then pcall(function() firetouchinterest(hrp, zonePart, 0) end) end
-        task.wait(0.2)
-    end
-    return LocalPlayer:GetAttribute("InBlastZone") == true
-end
-
-local function pickNextGroundBall(myPos)
-    local now = os.clock()
-    local bestBall, bestDist = nil, math.huge
-    for _, b in pairs(bossGround.balls) do
-        if not b.hit and not (b.visitedAt and (now - b.visitedAt) < TUNING.BossBallVisitedCooldown) then
-            local delta = b.pos - myPos
-            if math.abs(delta.Y) <= TUNING.BossBallMaxHeightDiff then
-                local flat = Vector3.new(delta.X, 0, delta.Z)
-                local dist = flat.Magnitude
-                if dist <= TUNING.BossBallTouchRadius then
-                    b.visitedAt = now
-                elseif dist < bestDist then
-                    bestDist = dist
-                    bestBall = b
-                end
-            end
-        end
-    end
-    return bestBall
-end
-
-local lastBossRunTick = 0
-local function runBackCollectingBossBalls()
-    local startT = os.clock()
-    local lastProgressT = startT
-    local lastMoveToT = 0
-    local lastNudgeT = 0
-    local lastTargetPos = nil
-    local lastPos = nil
-
-    State.bossRunActive = true
-    State.bossRuns = State.bossRuns + 1
-    State.currentMode = "BOSS RUN"
-
-    while State.alive and isBlastFarmingActive() and cfg.BossBallMagnet and not State.blastInFlight do
-        if not isBossActive() and countGroundBallsLeft() == 0 then break end
-        if (os.clock() - startT) > TUNING.BossRunTimeout then break end
-
+    local function ensureInBlastZone()
+        if LocalPlayer:GetAttribute("InBlastZone") == true then return true end
         local char = LocalPlayer.Character
         local hrp = char and char:FindFirstChild("HumanoidRootPart")
         local hum = char and char:FindFirstChildOfClass("Humanoid")
-        if not (char and hrp and hum and hum.Health > 0) then break end
-
-        if hrp.Anchored then hrp.Anchored = false end
-        if hum.Sit then hum.Sit = false end
-        if hum.PlatformStand then hum.PlatformStand = false end
-
-        local myPos = hrp.Position
-        local targetBall = pickNextGroundBall(myPos)
-        if not targetBall then break end
-
-        local flatToBall = Vector3.new(targetBall.pos.X - myPos.X, 0, targetBall.pos.Z - myPos.Z)
-        local dist = flatToBall.Magnitude
-        if dist <= 0.5 then
-            targetBall.visitedAt = os.clock()
-            continue
+        local zonePart = getBlastPart()
+        if hrp and zonePart then
+            if hum then hum.Sit = false; hum.PlatformStand = false end
+            hrp.AssemblyLinearVelocity = Vector3.zero; hrp.CFrame = getSafeSlopeCFrame(zonePart.Position, char, 5.5)
+            if firetouchinterest then pcall(function() firetouchinterest(hrp, zonePart, 0) end) end
+            task.wait(0.2)
         end
+        return LocalPlayer:GetAttribute("InBlastZone") == true
+    end
 
-        local desiredDir = flatToBall.Unit
-        local moveDir, dodged, needJump = desiredDir, false, false
-        if cfg.BossAvoidWalls then
-            moveDir, dodged, needJump = findAvoidDir(myPos, desiredDir, TUNING.BossWallRayDist, char)
-            if dodged then State.bossWallDodges = State.bossWallDodges + 1 end
-            if needJump then hum.Jump = true end
-        end
-
-        bossGround.preferredDir = moveDir
+    local function pickNextGroundBall(myPos)
         local now = os.clock()
-        local moveDest = dodged
-            and Vector3.new(myPos.X + moveDir.X * 18, myPos.Y, myPos.Z + moveDir.Z * 18)
-            or Vector3.new(targetBall.pos.X, myPos.Y, targetBall.pos.Z)
-
-        if dodged or (now - lastMoveToT) >= TUNING.BossMoveToRefresh
-            or not lastTargetPos or (moveDest - lastTargetPos).Magnitude > 4 then
-            hum:MoveTo(moveDest)
-            lastMoveToT = now
-            lastTargetPos = moveDest
-        end
-
-        if cfg.BossStepAssist and not dodged and (now - lastNudgeT) >= TUNING.BossNudgeInterval then
-            local stepLen = math.min(TUNING.BossNudgeStep, dist)
-            if not (cfg.BossAvoidWalls and rayCheckWall(myPos, moveDir, stepLen + 3, char)) then
-                local nextX = myPos.X + moveDir.X * stepLen
-                local nextZ = myPos.Z + moveDir.Z * stepLen
-                local fParams = RaycastParams.new()
-                fParams.FilterType = Enum.RaycastFilterType.Exclude
-                fParams.FilterDescendantsInstances = { char }
-                local groundHit = Workspace:Raycast(Vector3.new(nextX, myPos.Y + 8, nextZ), Vector3.new(0, -24, 0), fParams)
-                if groundHit then
-                    hrp.CFrame = CFrame.new(nextX, myPos.Y, nextZ) * hrp.CFrame.Rotation
-                    lastNudgeT = now
+        local bestBall, bestDist = nil, math.huge
+        for _, b in pairs(bossGround.balls) do
+            if not b.hit and not (b.visitedAt and (now - b.visitedAt) < TUNING.BossBallVisitedCooldown) then
+                local delta = b.pos - myPos
+                if math.abs(delta.Y) <= TUNING.BossBallMaxHeightDiff then
+                    local flat = Vector3.new(delta.X, 0, delta.Z); local dist = flat.Magnitude
+                    if dist <= TUNING.BossBallTouchRadius then b.visitedAt = now
+                    elseif dist < bestDist then bestDist = dist; bestBall = b end
                 end
             end
         end
+        return bestBall
+    end
 
-        if lastPos then
-            if (myPos - lastPos).Magnitude >= 0.4 then
-                lastProgressT = now
-            else
-                local stuckDur = now - lastProgressT
-                if stuckDur > TUNING.BossStuckJumpSec then hum.Jump = true end
-                if stuckDur > TUNING.BossStuckAbortSec then break end
+    local lastBossRunTick = 0
+    local function runBackCollectingBossBalls()
+        local startT = os.clock(); local lastProgressT = startT
+        local lastMoveToT = 0; local lastTargetPos = nil; local lastPos = nil
+        local wasDodging = false
+
+        State.bossRunActive = true; State.bossRuns = State.bossRuns + 1; State.currentMode = "BOSS RUN"
+        while State.alive and isBlastFarmingActive() and cfg.BossBallMagnet and not State.blastInFlight do
+            if not isBossActive() and countGroundBallsLeft() == 0 then break end
+            if (os.clock() - startT) > TUNING.BossRunTimeout then break end
+
+            local char = LocalPlayer.Character
+            local hrp = char and char:FindFirstChild("HumanoidRootPart")
+            local hum = char and char:FindFirstChildOfClass("Humanoid")
+            if not (char and hrp and hum and hum.Health > 0) then break end
+            if hrp.Anchored then hrp.Anchored = false end
+            if hum.Sit then hum.Sit = false end
+            if hum.PlatformStand then hum.PlatformStand = false end
+
+            local myPos = hrp.Position
+            local targetBall = pickNextGroundBall(myPos)
+            if not targetBall then break end
+
+            local flatToBall = Vector3.new(targetBall.pos.X - myPos.X, 0, targetBall.pos.Z - myPos.Z)
+            local dist = flatToBall.Magnitude
+            if dist <= 0.5 then targetBall.visitedAt = os.clock(); task.wait(0.04); continue end
+
+            local desiredDir = flatToBall.Unit
+            local moveDir, dodged, needJump = desiredDir, false, false
+            if cfg.BossAvoidWalls then
+                moveDir, dodged, needJump = findAvoidDir(myPos, desiredDir, TUNING.BossWallRayDist, char)
+                if dodged and not wasDodging then State.bossWallDodges = State.bossWallDodges + 1 end
+                wasDodging = dodged
+                if needJump then hum.Jump = true end
             end
-        end
-        lastPos = myPos
-        task.wait(TUNING.BossRunTick)
-    end
 
-    bossGround.preferredDir = nil
-    State.bossRunActive = false
-    lastBossRunTick = os.clock()
-    local char = LocalPlayer.Character
-    local hum = char and char:FindFirstChildOfClass("Humanoid")
-    local hrp = char and char:FindFirstChild("HumanoidRootPart")
-    if hum and hrp and not isBlastFarmingActive() then
-        hum:MoveTo(hrp.Position)
-    end
-end
+            bossGround.preferredDir = moveDir
+            local now = os.clock()
+            local moveDest = dodged
+                and Vector3.new(myPos.X + moveDir.X * 18, myPos.Y, myPos.Z + moveDir.Z * 18)
+                or Vector3.new(targetBall.pos.X, myPos.Y, targetBall.pos.Z)
 
-local function isInventoryFull()
-    local count = tonumber(LocalPlayer:GetAttribute("InventoryCount")) or 0
-    local max = tonumber(LocalPlayer:GetAttribute("InventoryMax")) or 0
-    return max > 0 and count >= max
-end
-
-local function checkAndSellIfFull()
-    if not isInventoryFull() then return false end
-    if cfg.AutoSellWhenFull and Rem.SellAll then
-        State.currentMode = "VERKOPEN"
-        pcall(function() Rem.SellAll:FireServer() end)
-        task.wait(0.45)
-    end
-    return isInventoryFull()
-end
-
--- ==========================================
--- 7. DROP & CHASE CUTSCENE SKIP
--- ==========================================
-local function cleanupDropUI()
-    pcall(function() LocalPlayer:SetAttribute("DropOpen", false) end)
-    local hud = PlayerGui:FindFirstChild("HUD")
-    if hud then
-        local rf = hud:FindFirstChild("RandomFrame")
-        if rf then rf.Visible = false end
-    end
-    if Mods.BlastClient and Mods.BlastClient.RestoreFromReveal then
-        pcall(Mods.BlastClient.RestoreFromReveal, true)
-    elseif Mods.RevealClient and Mods.RevealClient.RestoreFromReveal then
-        pcall(Mods.RevealClient.RestoreFromReveal, true)
-    end
-end
-
-local function hookDropRemote(inRemote, outRemote, isBlast)
-    if not (inRemote and outRemote) then return end
-    local disabledConns = {}
-    if getconnections then
-        for _, conn in ipairs(getconnections(inRemote.OnClientEvent)) do
-            local fn = conn.Function
-            local src = fn and debug.info(fn, "s") or ""
-            if string.find(src, "DropController") then
-                if conn.Disable then pcall(conn.Disable, conn) end
-                table.insert(disabledConns, conn)
-                table.insert(restoreGameConns, conn)
+            if dodged or (now - lastMoveToT) >= TUNING.BossMoveToRefresh or not lastTargetPos or (moveDest - lastTargetPos).Magnitude > 4 then
+                hum:MoveTo(moveDest); lastMoveToT = now; lastTargetPos = moveDest
             end
-        end
-    end
-    bind(inRemote.OnClientEvent, function(data, ...)
-        if isBlast then
-            State.totalBlasts = State.totalBlasts + 1
-            ringSteer.rings = {}
-            bossAir.balls = {}
-            ringSteer.autoDir = 0
-        end
-        if not cfg.SkipAllCutscenes then
-            if isBlast then
-                State.blastInFlight = false
-                State.needsZoneReset = true
-                State.forceHardReset = false
-            end
-            for _, conn in ipairs(disabledConns) do
-                if conn.Function then task.spawn(conn.Function, data, ...) end
-            end
-            return
-        end
-        task.wait(TUNING.RevealSkipDelay)
-        pcall(function() outRemote:FireServer() end)
-        cleanupDropUI()
-        if isBlast then
-            State.blastInFlight = false
-            State.needsZoneReset = true
-            State.forceHardReset = false
-        end
-    end)
-end
 
-hookDropRemote(Rem.BlastReveal, Rem.RevealComplete, true)
-hookDropRemote(Rem.DropPlay, Rem.DropClaimed, false)
-
-if Rem.ChaseVisualShow and Rem.ChaseReady then
-    local disabledChaseConns = {}
-    if getconnections then
-        for _, conn in ipairs(getconnections(Rem.ChaseVisualShow.OnClientEvent)) do
-            if conn.Disable then pcall(conn.Disable, conn) end
-            table.insert(disabledChaseConns, conn)
-            table.insert(restoreGameConns, conn)
-        end
-    end
-    bind(Rem.ChaseVisualShow.OnClientEvent, function(...)
-        if not cfg.SkipAllCutscenes then
-            for _, conn in ipairs(disabledChaseConns) do
-                if conn.Function then task.spawn(conn.Function, ...) end
+            -- Gedeelde cooldown met stepBossGroundMagnet + helling Y-fix!
+            if cfg.BossStepAssist and not dodged and (now - bossGround.lastStepTick) >= TUNING.BossNudgeInterval then
+                local stepLen = math.min(TUNING.BossNudgeStep, dist)
+                if not (cfg.BossAvoidWalls and rayCheckWall(myPos, moveDir, stepLen + 3, char)) then
+                    local nextX = myPos.X + moveDir.X * stepLen
+                    local nextZ = myPos.Z + moveDir.Z * stepLen
+                    local fParams = RaycastParams.new(); fParams.FilterType = Enum.RaycastFilterType.Exclude
+                    fParams.FilterDescendantsInstances = { char }
+                    local groundHit = Workspace:Raycast(Vector3.new(nextX, myPos.Y + 8, nextZ), Vector3.new(0, -24, 0), fParams)
+                    if groundHit then
+                        local safeY = math.clamp(groundHit.Position.Y + 3, myPos.Y - 6, myPos.Y + 6)
+                        hrp.CFrame = CFrame.new(nextX, safeY, nextZ) * hrp.CFrame.Rotation
+                        bossGround.lastStepTick = now
+                    end
+                end
             end
-            return
+
+            if lastPos then
+                if (myPos - lastPos).Magnitude >= 0.4 then lastProgressT = now
+                else
+                    local stuckDur = now - lastProgressT
+                    if stuckDur > TUNING.BossStuckJumpSec then hum.Jump = true end
+                    if stuckDur > TUNING.BossStuckAbortSec then break end
+                end
+            end
+            lastPos = myPos; task.wait(TUNING.BossRunTick)
         end
-        State.chaseSkips = State.chaseSkips + 1
-        task.wait(0.08)
+
+        bossGround.preferredDir = nil; State.bossRunActive = false; lastBossRunTick = os.clock()
         local char = LocalPlayer.Character
-        local hrp = char and char:FindFirstChild("HumanoidRootPart")
         local hum = char and char:FindFirstChildOfClass("Humanoid")
-        if hrp then hrp.Anchored = false end
-        pcall(function()
-            local cam = Workspace.CurrentCamera
-            if cam and hum then
-                cam.CameraType = Enum.CameraType.Custom
-                cam.CameraSubject = hum
+        local hrp = char and char:FindFirstChild("HumanoidRootPart")
+        if hum and hrp and not isBlastFarmingActive() then hum:MoveTo(hrp.Position) end
+    end
+
+    local function isInventoryFull()
+        local c = tonumber(LocalPlayer:GetAttribute("InventoryCount")) or 0
+        local m = tonumber(LocalPlayer:GetAttribute("InventoryMax")) or 0
+        return m > 0 and c >= m
+    end
+    local function checkAndSellIfFull()
+        if not isInventoryFull() then return false end
+        if cfg.AutoSellWhenFull and Rem.SellAll then
+            State.currentMode = "VERKOPEN"; pcall(function() Rem.SellAll:FireServer() end); task.wait(0.45)
+        end
+        return isInventoryFull()
+    end
+
+    -- Cutscene skip (v3.7 fix: DropPlay raakt BlastClient niet aan tijdens Boss-run)
+    local function cleanupDropUI(isBlast)
+        pcall(function() LocalPlayer:SetAttribute("DropOpen", false) end)
+        local hud = PlayerGui:FindFirstChild("HUD")
+        if hud then local rf = hud:FindFirstChild("RandomFrame"); if rf then rf.Visible = false end end
+        if isBlast or (not State.bossRunActive and not State.blastInFlight) then
+            if Mods.BlastClient and Mods.BlastClient.RestoreFromReveal then pcall(Mods.BlastClient.RestoreFromReveal, true)
+            elseif Mods.RevealClient and Mods.RevealClient.RestoreFromReveal then pcall(Mods.RevealClient.RestoreFromReveal, true) end
+        end
+    end
+
+    local function hookDropRemote(inRemote, outRemote, isBlast)
+        if not (inRemote and outRemote) then return end
+        local disabledConns = {}
+        if getconnections then
+            for _, conn in ipairs(getconnections(inRemote.OnClientEvent)) do
+                local fn = conn.Function; local src = fn and debug.info(fn, "s") or ""
+                if string.find(src, "DropController") then
+                    if conn.Disable then pcall(conn.Disable, conn) end
+                    table.insert(disabledConns, conn); table.insert(restoreGameConns, conn)
+                end
+            end
+        end
+        bind(inRemote.OnClientEvent, function(data, ...)
+            local capturedSeq = State.activeFlightSeq
+            if isBlast then
+                State.totalBlasts = State.totalBlasts + 1
+                ringSteer.rings = {}; bossAir.balls = {}; oniAir.fruits = {}; ringSteer.autoDir = 0
+            end
+            if not cfg.SkipAllCutscenes then
+                if isBlast and capturedSeq == State.activeFlightSeq then
+                    State.blastInFlight = false; State.needsZoneReset = true; State.forceHardReset = false
+                end
+                for _, conn in ipairs(disabledConns) do
+                    if conn.Function then task.spawn(conn.Function, data, ...) end
+                end
+                return
+            end
+            task.wait(TUNING.RevealSkipDelay)
+            pcall(function() outRemote:FireServer() end)
+            cleanupDropUI(isBlast)
+            if isBlast and capturedSeq == State.activeFlightSeq then
+                State.blastInFlight = false; State.needsZoneReset = true; State.forceHardReset = false
             end
         end)
-        pcall(function() Rem.ChaseReady:FireServer() end)
-    end)
-end
-
-if Rem.PlayerRestore then
-    bind(Rem.PlayerRestore.OnClientEvent, function()
-        State.needsZoneReset = true
-        State.forceHardReset = false
-        stopBossGround()
-    end)
-end
-
-local latestNonce = nil
-if Rem.BlastChargeStarted then
-    bind(Rem.BlastChargeStarted.OnClientEvent, function(nonce)
-        latestNonce = nonce
-    end)
-end
-
-local function getCapToSend()
-    if Mods.BlastPowerEdit and Mods.BlastPowerEdit.GetCapToSend then
-        local ok, cap = pcall(Mods.BlastPowerEdit.GetCapToSend)
-        if ok then return cap end
     end
-    return -1
-end
+    hookDropRemote(Rem.BlastReveal, Rem.RevealComplete, true)
+    hookDropRemote(Rem.DropPlay, Rem.DropClaimed, false)
 
-task.spawn(function()
-    while State.alive do
-        if isBlastFarmingActive() and Rem.RequestBlastCharge and Rem.FireBlast and not State.blastInFlight then
-            if isBossEventFarmingNow() then
-                engageBossEventMode()
+    if Rem.ChaseVisualShow and Rem.ChaseReady then
+        local disabledChaseConns = {}
+        if getconnections then
+            for _, conn in ipairs(getconnections(Rem.ChaseVisualShow.OnClientEvent)) do
+                if conn.Disable then pcall(conn.Disable, conn) end
+                table.insert(disabledChaseConns, conn); table.insert(restoreGameConns, conn)
             end
-
-            if checkAndSellIfFull() then
-                task.wait(0.4)
-            else
-                if cfg.BossBallMagnet
-                    and isBossActive()
-                    and countGroundBallsLeft() > 0
-                    and (os.clock() - lastBossRunTick) >= TUNING.BossRunCooldown then
-                    runBackCollectingBossBalls()
-                    State.needsZoneReset = true
-                    State.forceHardReset = false
-                end
-
-                if State.alive and isBlastFarmingActive() and State.needsZoneReset then
-                    local useHardReset = State.forceHardReset
-                    State.needsZoneReset = false
-                    State.forceHardReset = false
-
-                    if not useHardReset
-                        and cfg.BossBallMagnet
-                        and isBossActive()
-                        and countGroundBallsLeft() > 0
-                        and (os.clock() - lastBossRunTick) >= TUNING.BossRunCooldown then
-                        runBackCollectingBossBalls()
-                    else
-                        State.currentMode = isBossEventFarmingNow() and "BOSS EVENT" or "FAST-TP"
-                        cycleOutAndBackInZone()
-                    end
-                end
-
-                if State.alive and isBlastFarmingActive() and ensureInBlastZone() then
-                    State.currentMode = isBossEventFarmingNow() and "BOSS EVENT"
-                        or (isBossActive() and "BOSS BLAST" or "FAST-TP")
-                    latestNonce = nil
-                    pcall(function() Rem.RequestBlastCharge:FireServer() end)
-                    local deadline = os.clock() + TUNING.ChargeTimeout
-                    while State.alive and latestNonce == nil and os.clock() < deadline and isBlastFarmingActive() do
-                        task.wait(0.03)
-                    end
-                    if State.alive and latestNonce ~= nil and isBlastFarmingActive() then
-                        local cap = getCapToSend()
-                        State.blastInFlight = true
-                        pcall(function() Rem.FireBlast:FireServer(cfg.BlastAccuracy, cap, latestNonce) end)
-                        local flightDeadline = os.clock() + TUNING.FlightTimeout
-                        while State.alive and State.blastInFlight and os.clock() < flightDeadline and isBlastFarmingActive() do
-                            task.wait(0.1)
-                        end
-                        State.blastInFlight = false
-                        task.wait(0.2)
-                    else
-                        State.needsZoneReset = true
-                        State.forceHardReset = true
-                        task.wait(0.25)
-                    end
-                else
-                    task.wait(0.4)
-                end
-            end
-        else
-            -- Boss Event net klaar -> rustig terug naar training
-            if State.pendingEventReturn and not State.blastInFlight and not State.bossRunActive then
-                State.pendingEventReturn = false
-                if cfg.ReturnAfterEvent and State.eventReturnCF and not cfg.AutoBlast then
-                    local char = LocalPlayer.Character
-                    local hrp = char and char:FindFirstChild("HumanoidRootPart")
-                    local hum = char and char:FindFirstChildOfClass("Humanoid")
-                    if hrp then
-                        if hum then hum.Sit = false; hum.PlatformStand = false end
-                        local _, yaw, _ = hrp.CFrame:ToOrientation()
-                        hrp.AssemblyLinearVelocity = Vector3.zero
-                        hrp.CFrame = CFrame.new(State.eventReturnCF.Position) * CFrame.Angles(0, yaw, 0)
-                    end
-                end
-                State.eventReturnCF = nil
-                State.lastSyncedBook = nil
-                if cfg.AutoBookTrain then task.delay(0.3, equipBestBookNow) end
-            end
-
-            if not State.blastInFlight and not State.bossRunActive then
-                if cfg.AutoBookTrain then State.currentMode = "TRAINING"
-                elseif cfg.AutoRebirth then State.currentMode = "REBIRTH"
-                else State.currentMode = "IDLE" end
-            end
-            task.wait(0.35)
         end
+        bind(Rem.ChaseVisualShow.OnClientEvent, function(...)
+            if not cfg.SkipAllCutscenes then
+                for _, conn in ipairs(disabledChaseConns) do
+                    if conn.Function then task.spawn(conn.Function, ...) end
+                end
+                return
+            end
+            State.chaseSkips = State.chaseSkips + 1; task.wait(0.08)
+            local char = LocalPlayer.Character
+            local hrp = char and char:FindFirstChild("HumanoidRootPart")
+            local hum = char and char:FindFirstChildOfClass("Humanoid")
+            if hrp then hrp.Anchored = false end
+            pcall(function()
+                local cam = Workspace.CurrentCamera
+                if cam and hum then cam.CameraType = Enum.CameraType.Custom; cam.CameraSubject = hum end
+            end)
+            pcall(function() Rem.ChaseReady:FireServer() end)
+        end)
     end
-end)
+
+    if Rem.PlayerRestore then
+        bind(Rem.PlayerRestore.OnClientEvent, function()
+            State.needsZoneReset = true; State.forceHardReset = false; stopBossGround()
+        end)
+    end
+
+    local latestNonce = nil
+    if Rem.BlastChargeStarted then
+        bind(Rem.BlastChargeStarted.OnClientEvent, function(nonce) latestNonce = nonce end)
+    end
+
+    local function getCapToSend()
+        if Mods.BlastPowerEdit and Mods.BlastPowerEdit.GetCapToSend then
+            local ok, cap = pcall(Mods.BlastPowerEdit.GetCapToSend); if ok then return cap end
+        end
+        return -1
+    end
+
+    task.spawn(function()
+        while State.alive do
+            local evReason = getActiveEventReason()
+            if isBlastFarmingActive() and Rem.RequestBlastCharge and Rem.FireBlast and not State.blastInFlight then
+                if evReason then engageEventMode(evReason) end
+
+                if checkAndSellIfFull() then task.wait(0.4)
+                else
+                    if cfg.BossBallMagnet and isBossActive() and countGroundBallsLeft() > 0
+                        and (os.clock() - lastBossRunTick) >= TUNING.BossRunCooldown then
+                        runBackCollectingBossBalls(); State.needsZoneReset = true; State.forceHardReset = false
+                    end
+
+                    if State.alive and isBlastFarmingActive() and State.needsZoneReset then
+                        local useHard = State.forceHardReset
+                        State.needsZoneReset = false; State.forceHardReset = false
+                        if not useHard and cfg.BossBallMagnet and isBossActive() and countGroundBallsLeft() > 0
+                            and (os.clock() - lastBossRunTick) >= TUNING.BossRunCooldown then
+                            runBackCollectingBossBalls()
+                        else
+                            State.currentMode = evReason or "FAST-TP"
+                            cycleOutAndBackInZone()
+                        end
+                    end
+
+                    if State.alive and isBlastFarmingActive() and ensureInBlastZone() then
+                        State.currentMode = evReason or (isBossActive() and "BOSS BLAST" or "FAST-TP")
+                        latestNonce = nil; pcall(function() Rem.RequestBlastCharge:FireServer() end)
+                        local deadline = os.clock() + TUNING.ChargeTimeout
+                        while State.alive and latestNonce == nil and os.clock() < deadline and isBlastFarmingActive() do
+                            task.wait(0.03)
+                        end
+                        if State.alive and latestNonce ~= nil and isBlastFarmingActive() then
+                            State.flightSeq = State.flightSeq + 1
+                            State.activeFlightSeq = State.flightSeq
+                            local mySeq = State.flightSeq
+                            State.blastInFlight = true
+                            pcall(function() Rem.FireBlast:FireServer(cfg.BlastAccuracy, getCapToSend(), latestNonce) end)
+                            local fdl = os.clock() + TUNING.FlightTimeout
+                            while State.alive and State.blastInFlight and State.activeFlightSeq == mySeq and os.clock() < fdl and isBlastFarmingActive() do
+                                task.wait(0.1)
+                            end
+                            if State.activeFlightSeq == mySeq then State.blastInFlight = false end
+                            task.wait(0.2)
+                        else
+                            State.needsZoneReset = true; State.forceHardReset = true; task.wait(0.25)
+                        end
+                    else task.wait(0.4) end
+                end
+            else
+                if State.pendingEventReturn and not State.blastInFlight and not State.bossRunActive then
+                    State.pendingEventReturn = false; State.lastEventReason = nil
+                    if cfg.ReturnAfterEvent and State.eventReturnCF and not cfg.AutoBlast then
+                        local char = LocalPlayer.Character
+                        local hrp = char and char:FindFirstChild("HumanoidRootPart")
+                        local hum = char and char:FindFirstChildOfClass("Humanoid")
+                        if hrp then
+                            if hum then hum.Sit = false; hum.PlatformStand = false end
+                            local _, yaw, _ = hrp.CFrame:ToOrientation()
+                            hrp.AssemblyLinearVelocity = Vector3.zero
+                            hrp.CFrame = CFrame.new(State.eventReturnCF.Position) * CFrame.Angles(0, yaw, 0)
+                        end
+                    end
+                    State.eventReturnCF = nil; State.lastSyncedBook = nil
+                    if cfg.AutoBookTrain then task.delay(0.3, equipBestBookNow) end
+                end
+                if not State.blastInFlight and not State.bossRunActive then
+                    if cfg.AutoBookTrain then State.currentMode = "TRAINING"
+                    elseif cfg.AutoRebirth then State.currentMode = "REBIRTH"
+                    else State.currentMode = "IDLE" end
+                end
+                task.wait(0.35)
+            end
+        end
+    end)
+end
 
 -- ==========================================
 -- 8. AUTO WHEEL SPIN (SMART GOLDEN + 10/10 CAP-PROTECT, GEEN TP)
 -- ==========================================
 do
     local goldenAttr = (Mods.WheelConfig and Mods.WheelConfig.GoldenAttribute) or "WheelGolden"
-    local spinDone = false
-    local lastDuration = 1.5
-    local lastSyncTick = 0
+    local spinDone, lastDuration, lastSyncTick = false, 1.5, 0
 
     local function checkGoldenActive()
         if ReplicatedStorage:GetAttribute(goldenAttr) == true then return true end
@@ -1739,7 +1738,6 @@ do
         end
         return false
     end
-
     local function applyWheelState(s)
         if type(s) ~= "table" then return end
         State.wheelSpins = tonumber(s.spins) or 0
@@ -1749,162 +1747,154 @@ do
         State.wheelSpinning = (s.spinning == true)
         if s.denied == "nospins" then spinDone = true end
     end
-
     local function syncWheelState()
         if not Rem.GetWheelState then return end
         lastSyncTick = os.clock()
         local ok, s = pcall(function() return Rem.GetWheelState:InvokeServer() end)
         if ok and type(s) == "table" then applyWheelState(s) end
     end
-
     local function doOneFastSpin()
         if not Rem.WheelRequestSpin then return end
-        spinDone = false
-        lastDuration = 1.5
+        spinDone = false; lastDuration = 1.5
         pcall(function() Rem.WheelRequestSpin:FireServer(true) end)
-
         local t0 = os.clock()
         while State.alive and not spinDone and (os.clock() - t0) < math.max(TUNING.WheelSpinTimeoutBase, lastDuration + 2.5) do
             task.wait(0.1)
         end
-        State.wheelTotalSpins = State.wheelTotalSpins + 1
-        task.wait(0.2)
+        State.wheelTotalSpins = State.wheelTotalSpins + 1; task.wait(0.2)
     end
 
     if Rem.WheelUpdated and Rem.WheelUpdated:IsA("RemoteEvent") then
-        bind(Rem.WheelUpdated.OnClientEvent, function(s)
-            applyWheelState(s)
-            if type(s) == "table" and s.spinning == false then spinDone = true end
-        end)
+        bind(Rem.WheelUpdated.OnClientEvent, function(s) applyWheelState(s); if type(s) == "table" and s.spinning == false then spinDone = true end end)
     end
     if Rem.WheelSpinResult and Rem.WheelSpinResult:IsA("RemoteEvent") then
-        bind(Rem.WheelSpinResult.OnClientEvent, function(data)
-            if type(data) == "table" then lastDuration = tonumber(data.duration) or 1.5 end
-        end)
+        bind(Rem.WheelSpinResult.OnClientEvent, function(data) if type(data) == "table" then lastDuration = tonumber(data.duration) or 1.5 end end)
     end
     if Rem.WheelSpinGranted and Rem.WheelSpinGranted:IsA("RemoteEvent") then
         bind(Rem.WheelSpinGranted.OnClientEvent, function() spinDone = true end)
     end
-
-    bind(ReplicatedStorage:GetAttributeChangedSignal(goldenAttr), function()
-        State.wheelGoldenActive = checkGoldenActive()
-    end)
-
+    bind(ReplicatedStorage:GetAttributeChangedSignal(goldenAttr), function() State.wheelGoldenActive = checkGoldenActive() end)
     State.wheelGoldenActive = checkGoldenActive()
     if Rem.GetWheelState then task.spawn(syncWheelState) end
 
     task.spawn(function()
         while State.alive do
-            local golden = checkGoldenActive()
-            State.wheelGoldenActive = golden
-
+            local golden = checkGoldenActive(); State.wheelGoldenActive = golden
             if Rem.WheelRequestSpin and Rem.GetWheelState then
-                if (os.clock() - lastSyncTick) >= TUNING.WheelSyncInterval then
-                    syncWheelState()
-                end
-
+                if (os.clock() - lastSyncTick) >= TUNING.WheelSyncInterval then syncWheelState() end
                 if cfg.AutoWheel then
                     if golden and State.wheelSpins > 0 and not State.wheelSpinning then
                         State.wheelStatus = "GOLDEN ACTIEF (Draaien!)"
                         while State.alive and cfg.AutoWheel and checkGoldenActive() and State.wheelSpins > 0 do
-                            if not State.wheelSpinning then
-                                doOneFastSpin()
-                                syncWheelState()
-                            else
-                                task.wait(0.15)
-                            end
+                            if not State.wheelSpinning then doOneFastSpin(); syncWheelState() else task.wait(0.15) end
                         end
                     elseif (not cfg.WheelSaveForGolden) and State.wheelSpins > 0 and not State.wheelSpinning then
-                        State.wheelStatus = "Direct draaien"
-                        doOneFastSpin()
-                        syncWheelState()
+                        State.wheelStatus = "Direct draaien"; doOneFastSpin(); syncWheelState()
                     elseif cfg.WheelSaveForGolden and (not golden) and State.wheelSpins > 0 and not State.wheelSpinning then
-                        local atFreeCap = (State.wheelTimeLeft == nil)
+                        local atCap = (State.wheelTimeLeft == nil)
                             or (State.wheelFreeHeld >= State.wheelMaxFree)
                             or (State.wheelFreeHeld >= (State.wheelMaxFree - 1) and (State.wheelTimeLeft or 999) <= TUNING.WheelCapWarnSec)
-
-                        if atFreeCap then
-                            State.wheelStatus = "Cap-protect (1 spin)"
-                            doOneFastSpin()
-                            syncWheelState()
-                        else
-                            State.wheelStatus = "Sparen voor Golden"
-                        end
+                        if atCap then State.wheelStatus = "Cap-protect (1 spin)"; doOneFastSpin(); syncWheelState()
+                        else State.wheelStatus = "Sparen voor Golden" end
                     else
-                        if golden then State.wheelStatus = "Golden actief (0 spins)"
-                        elseif cfg.WheelSaveForGolden then State.wheelStatus = "Sparen voor Golden"
-                        else State.wheelStatus = "Wachten op spin" end
+                        State.wheelStatus = golden and "Golden actief (0 spins)" or (cfg.WheelSaveForGolden and "Sparen voor Golden" or "Wachten op spin")
                     end
-                else
-                    State.wheelStatus = "Uit"
-                end
-            else
-                State.wheelStatus = "Geen Wheel remotes"
-            end
-
-            if State.wheelTimeLeft and State.wheelTimeLeft > 0 then
-                State.wheelTimeLeft = math.max(0, State.wheelTimeLeft - 1)
-            end
+                else State.wheelStatus = "Uit" end
+            else State.wheelStatus = "Geen Wheel remotes" end
+            if State.wheelTimeLeft and State.wheelTimeLeft > 0 then State.wheelTimeLeft = math.max(0, State.wheelTimeLeft - 1) end
             task.wait(1)
         end
     end)
 end
 
 -- ==========================================
--- 9. SILENT ANTI-AFK & WATCHDOG
+-- 9. AUTO CLAIM PLAYTIME / DAILY + OPTIONELE ONI ROLL
 -- ==========================================
-if getconnections then
-    pcall(function()
-        for _, c in pairs(getconnections(UserInputService.WindowFocusReleased)) do
-            if c.Disable then pcall(c.Disable, c) end
+do
+    local function fireOrInvoke(rem, ...)
+        if not rem then return end
+        local args = { ... }
+        pcall(function()
+            if rem:IsA("RemoteEvent") then rem:FireServer(table.unpack(args))
+            elseif rem:IsA("RemoteFunction") then rem:InvokeServer(table.unpack(args)) end
+        end)
+    end
+    if Rem.ShowReward and Rem.ShowReward:IsA("RemoteEvent") then
+        bind(Rem.ShowReward.OnClientEvent, function() State.rewardsClaimed = State.rewardsClaimed + 1 end)
+    end
+
+    local THRESHOLDS = { 300, 900, 1800, 2700, 3600, 5100, 6600, 8400, 9900, 12300, 15000, 19800 }
+    local lastDailyTry, lastOniRollTry, ptAttempted = 0, 0, {}
+    task.spawn(function()
+        task.wait(4)
+        while State.alive do
+            if cfg.AutoClaimRewards then
+                local now = os.clock()
+                if Rem.ClaimDaily and (lastDailyTry == 0 or (now - lastDailyTry) >= TUNING.DailyCheckInterval) then
+                    lastDailyTry = now; fireOrInvoke(Rem.ClaimDaily)
+                end
+                if Rem.ClaimPlaytime then
+                    local elapsed = os.time() - State.startTime
+                    for idx, sec in ipairs(THRESHOLDS) do
+                        if elapsed >= sec and (not ptAttempted[idx] or (now - ptAttempted[idx]) > 300) then
+                            ptAttempted[idx] = now; fireOrInvoke(Rem.ClaimPlaytime, idx); task.wait(0.15)
+                        end
+                    end
+                end
+            end
+            if cfg.AutoOniRoll and Rem.OniRoll and (tonumber(LocalPlayer:GetAttribute("LuckyOniRolls")) or 0) > 0 then
+                if os.clock() - lastOniRollTry >= 3 then
+                    lastOniRollTry = os.clock(); fireOrInvoke(Rem.OniRoll)
+                end
+            end
+            task.wait(TUNING.RewardCheckInterval)
         end
     end)
 end
 
-local function pulseAntiAfk()
-    if not State.alive or not cfg.AntiAFK then return end
-    pcall(function() VirtualUser:CaptureController(); VirtualUser:ClickButton2(Vector2.new()) end)
-    task.spawn(function()
+-- ==========================================
+-- 10. SILENT ANTI-AFK & WATCHDOG
+-- ==========================================
+do
+    if getconnections then
         pcall(function()
-            VirtualInputManager:SendKeyEvent(true, Enum.KeyCode.Unknown, false, game)
-            task.wait(0.05)
-            if State.alive then VirtualInputManager:SendKeyEvent(false, Enum.KeyCode.Unknown, false, game) end
+            for _, c in pairs(getconnections(UserInputService.WindowFocusReleased)) do
+                if c.Disable then pcall(c.Disable, c) end
+            end
         end)
+    end
+    local function pulseAntiAfk()
+        if not State.alive or not cfg.AntiAFK then return end
+        pcall(function() VirtualUser:CaptureController(); VirtualUser:ClickButton2(Vector2.new()) end)
+        task.spawn(function()
+            pcall(function()
+                VirtualInputManager:SendKeyEvent(true, Enum.KeyCode.Unknown, false, game)
+                task.wait(0.05)
+                if State.alive then VirtualInputManager:SendKeyEvent(false, Enum.KeyCode.Unknown, false, game) end
+            end)
+        end)
+    end
+    bind(LocalPlayer.Idled, pulseAntiAfk)
+    bind(GuiService.ErrorMessageChanged, function(msg) if msg and msg ~= "" then State.isKicked = true; writeWatchdog("KICK") end end)
+    if GuiService:GetErrorMessage() ~= "" then State.isKicked = true; writeWatchdog("KICK") end
+    task.spawn(function()
+        local pg = CoreGui:FindFirstChild("RobloxPromptGui") or CoreGui:WaitForChild("RobloxPromptGui", 10)
+        local ov = pg and pg:FindFirstChild("promptOverlay")
+        if ov and State.alive then
+            if ov:FindFirstChild("ErrorPrompt") then State.isKicked = true; writeWatchdog("KICK") end
+            bind(ov.ChildAdded, function(ch) if ch.Name == "ErrorPrompt" then State.isKicked = true; writeWatchdog("KICK") end end)
+        end
+    end)
+    task.spawn(function()
+        while State.alive do task.wait(TUNING.WatchdogInterval); if State.alive and not State.isKicked then writeWatchdog(os.time()) end end
+    end)
+    task.spawn(function()
+        while State.alive do task.wait(TUNING.AntiAfkInterval); if State.alive and cfg.AntiAFK then pulseAntiAfk() end end
     end)
 end
 
-bind(LocalPlayer.Idled, pulseAntiAfk)
-bind(GuiService.ErrorMessageChanged, function(msg)
-    if msg and msg ~= "" then State.isKicked = true; writeWatchdog("KICK") end
-end)
-if GuiService:GetErrorMessage() ~= "" then State.isKicked = true; writeWatchdog("KICK") end
-
-task.spawn(function()
-    local promptGui = CoreGui:FindFirstChild("RobloxPromptGui") or CoreGui:WaitForChild("RobloxPromptGui", 10)
-    local overlay = promptGui and promptGui:FindFirstChild("promptOverlay")
-    if overlay and State.alive then
-        if overlay:FindFirstChild("ErrorPrompt") then State.isKicked = true; writeWatchdog("KICK") end
-        bind(overlay.ChildAdded, function(ch)
-            if ch.Name == "ErrorPrompt" then State.isKicked = true; writeWatchdog("KICK") end
-        end)
-    end
-end)
-
-task.spawn(function()
-    while State.alive do
-        task.wait(TUNING.WatchdogInterval)
-        if State.alive and not State.isKicked then writeWatchdog(os.time()) end
-    end
-end)
-task.spawn(function()
-    while State.alive do
-        task.wait(TUNING.AntiAfkInterval)
-        if State.alive and cfg.AntiAFK then pulseAntiAfk() end
-    end
-end)
-
 -- ==========================================
--- 10. CRYSTAL-OBSIDIAN v3.6 GUI + EVENTS TAB
+-- 11. CRYSTAL-OBSIDIAN v3.7 GUI (4 TABS + ALL EVENTS)
 -- ==========================================
 local UI = {}
 do
@@ -1913,91 +1903,60 @@ do
     if oldGui then oldGui:Destroy() end
 
     local C = {
-        Bg       = Color3.fromRGB(7, 11, 17),
-        Panel    = Color3.fromRGB(12, 19, 29),
-        Card     = Color3.fromRGB(16, 25, 38),
-        CardHov  = Color3.fromRGB(22, 34, 52),
-        Border   = Color3.fromRGB(30, 58, 78),
-        Cyan     = Color3.fromRGB(0, 229, 255),
-        Mint     = Color3.fromRGB(0, 245, 196),
-        Blue     = Color3.fromRGB(64, 145, 255),
-        Amber    = Color3.fromRGB(255, 184, 56),
-        Danger   = Color3.fromRGB(232, 68, 84),
-        BtnTeal  = Color3.fromRGB(13, 62, 82),
-        Text     = Color3.fromRGB(235, 247, 255),
-        Muted    = Color3.fromRGB(125, 152, 175),
-        Off      = Color3.fromRGB(38, 50, 66),
+        Bg = Color3.fromRGB(7, 11, 17), Panel = Color3.fromRGB(12, 19, 29), Card = Color3.fromRGB(16, 25, 38),
+        CardHov = Color3.fromRGB(22, 34, 52), Border = Color3.fromRGB(30, 58, 78), Cyan = Color3.fromRGB(0, 229, 255),
+        Mint = Color3.fromRGB(0, 245, 196), Blue = Color3.fromRGB(64, 145, 255), Amber = Color3.fromRGB(255, 184, 56),
+        Danger = Color3.fromRGB(232, 68, 84), BtnTeal = Color3.fromRGB(13, 62, 82), Text = Color3.fromRGB(235, 247, 255),
+        Muted = Color3.fromRGB(125, 152, 175), Off = Color3.fromRGB(38, 50, 66),
     }
 
     local sg = Instance.new("ScreenGui")
-    sg.Name = "MzDHub_Modern"
-    sg.ResetOnSpawn = false
-    sg.IgnoreGuiInset = true
-    sg.DisplayOrder = 15
-    sg.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
-    sg.Parent = guiParent
+    sg.Name = "MzDHub_Modern"; sg.ResetOnSpawn = false; sg.IgnoreGuiInset = true
+    sg.DisplayOrder = 15; sg.ZIndexBehavior = Enum.ZIndexBehavior.Sibling; sg.Parent = guiParent
 
     local function cleanupAll(setPaused)
-        State.alive = false
-        stopBossGround()
-        bossGround.preferredDir = nil
+        State.alive = false; stopBossGround(); bossGround.preferredDir = nil
         if Mods.RingsBar then
-            if ringSteer.origGetSteerDir then Mods.RingsBar.GetSteerDir = ringSteer.origGetSteerDir end
-            if ringSteer.origUpdateBar then Mods.RingsBar.UpdateBar = ringSteer.origUpdateBar end
+            if Hooks.origGetSteerDir then Mods.RingsBar.GetSteerDir = Hooks.origGetSteerDir end
+            if Hooks.origUpdateBar then Mods.RingsBar.UpdateBar = Hooks.origUpdateBar end
         end
         if setPaused then writeWatchdog("PAUSED") end
         pcall(function() RunService:Set3dRenderingEnabled(true) end)
-        for _, c in ipairs(conns) do pcall(function() c:Disconnect() end) end
-        table.clear(conns)
-        for _, oc in pairs(ownerConns) do pcall(function() oc:Disconnect() end) end
-        table.clear(ownerConns)
-        for _, gc in ipairs(restoreGameConns) do pcall(function() if gc.Enable then gc:Enable() end end) end
-        table.clear(restoreGameConns)
+        for _, c in ipairs(conns) do pcall(function() c:Disconnect() end) end; table.clear(conns)
+        for _, oc in pairs(ownerConns) do pcall(function() oc:Disconnect() end) end; table.clear(ownerConns)
+        for _, gc in ipairs(restoreGameConns) do pcall(function() if gc.Enable then gc:Enable() end end) end; table.clear(restoreGameConns)
         if sg and sg.Parent then pcall(function() sg:Destroy() end) end
     end
     if getgenv then getgenv().MzDHub_Cleanup = cleanupAll end
 
-    local function addStroke(parent, col, thick, trans)
-        local s = Instance.new("UIStroke")
-        s.Color = col or C.Border; s.Thickness = thick or 1; s.Transparency = trans or 0
-        s.ApplyStrokeMode = Enum.ApplyStrokeMode.Border; s.Parent = parent
-        return s
+    local function addStroke(p, col, th, tr)
+        local s = Instance.new("UIStroke"); s.Color = col or C.Border; s.Thickness = th or 1
+        s.Transparency = tr or 0; s.ApplyStrokeMode = Enum.ApplyStrokeMode.Border; s.Parent = p; return s
     end
-
-    local function addCorner(parent, r)
-        local c = Instance.new("UICorner")
-        c.CornerRadius = UDim.new(0, r); c.Parent = parent
-        return c
+    local function addCorner(p, r)
+        local c = Instance.new("UICorner"); c.CornerRadius = UDim.new(0, r); c.Parent = p; return c
     end
-
-    local function clampToViewport(guiObj, x, y)
-        local cam = Workspace.CurrentCamera
-        local vp = cam and cam.ViewportSize or Vector2.new(1280, 720)
-        local sz = guiObj.AbsoluteSize
-        return math.clamp(x, 0, math.max(0, vp.X - sz.X)), math.clamp(y, 0, math.max(0, vp.Y - sz.Y))
+    local function clampVP(obj, x, y)
+        local cam = Workspace.CurrentCamera; local vp = cam and cam.ViewportSize or Vector2.new(1280, 720)
+        return math.clamp(x, 0, math.max(0, vp.X - obj.AbsoluteSize.X)), math.clamp(y, 0, math.max(0, vp.Y - obj.AbsoluteSize.Y))
     end
-
-    local function makeDraggable(handle, targetObj, onSimpleClick)
-        local dragging, moved, dragStart, startPos = false, false, nil, nil
-        handle.InputBegan:Connect(function(input)
-            if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-                dragging = true; moved = false; dragStart = input.Position; startPos = targetObj.Position
+    local function makeDraggable(handle, target, onClick)
+        local dragging, moved, ds, sp = false, false, nil, nil
+        handle.InputBegan:Connect(function(inp)
+            if inp.UserInputType == Enum.UserInputType.MouseButton1 or inp.UserInputType == Enum.UserInputType.Touch then
+                dragging = true; moved = false; ds = inp.Position; sp = target.Position
             end
         end)
-        bind(UserInputService.InputChanged, function(input)
-            if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
-                local delta = input.Position - dragStart
-                if not moved and delta.Magnitude > TUNING.DragThresholdPx then moved = true end
-                if moved then
-                    local cx, cy = clampToViewport(targetObj, startPos.X.Offset + delta.X, startPos.Y.Offset + delta.Y)
-                    targetObj.Position = UDim2.fromOffset(cx, cy)
-                end
+        bind(UserInputService.InputChanged, function(inp)
+            if dragging and (inp.UserInputType == Enum.UserInputType.MouseMovement or inp.UserInputType == Enum.UserInputType.Touch) then
+                local d = inp.Position - ds
+                if not moved and d.Magnitude > TUNING.DragThresholdPx then moved = true end
+                if moved then local cx, cy = clampVP(target, sp.X.Offset + d.X, sp.Y.Offset + d.Y); target.Position = UDim2.fromOffset(cx, cy) end
             end
         end)
-        bind(UserInputService.InputEnded, function(input)
-            if dragging and (input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch) then
-                dragging = false
-                if not moved and onSimpleClick then onSimpleClick() end
+        bind(UserInputService.InputEnded, function(inp)
+            if dragging and (inp.UserInputType == Enum.UserInputType.MouseButton1 or inp.UserInputType == Enum.UserInputType.Touch) then
+                dragging = false; if not moved and onClick then onClick() end
             end
         end)
     end
@@ -2008,603 +1967,355 @@ do
     main.Position = UDim2.fromOffset(math.max(0, math.floor((vp.X - 520) / 2)), math.max(0, math.floor((vp.Y - 448) / 2)))
     main.BackgroundColor3 = C.Bg; main.BorderSizePixel = 0; main.ClipsDescendants = true; main.Parent = sg
     addCorner(main, 14)
-
-    local mainStroke = addStroke(main, C.Cyan, 1.5, 0.15)
-    local borderGrad = Instance.new("UIGradient", mainStroke)
-    borderGrad.Color = ColorSequence.new({
-        ColorSequenceKeypoint.new(0, C.Cyan),
-        ColorSequenceKeypoint.new(0.5, C.Blue),
-        ColorSequenceKeypoint.new(1, C.Mint),
-    })
-    borderGrad.Rotation = 35
-
-    local topGlow = Instance.new("Frame", main)
-    topGlow.Size = UDim2.new(1, 0, 0, 120); topGlow.BackgroundColor3 = Color3.fromRGB(16, 42, 62)
-    topGlow.BackgroundTransparency = 0.65; topGlow.BorderSizePixel = 0
-    local glowGrad = Instance.new("UIGradient", topGlow)
-    glowGrad.Transparency = NumberSequence.new({ NumberSequenceKeypoint.new(0, 0.25), NumberSequenceKeypoint.new(1, 1) })
-    glowGrad.Rotation = 90
+    local bgSt = addStroke(main, C.Cyan, 1.5, 0.15)
+    local bgGr = Instance.new("UIGradient", bgSt)
+    bgGr.Color = ColorSequence.new({ ColorSequenceKeypoint.new(0, C.Cyan), ColorSequenceKeypoint.new(0.5, C.Blue), ColorSequenceKeypoint.new(1, C.Mint) })
+    bgGr.Rotation = 35
 
     local topbar = Instance.new("Frame", main)
-    topbar.Size = UDim2.new(1, 0, 0, 46); topbar.BackgroundColor3 = C.Panel
-    topbar.BackgroundTransparency = 0.12; topbar.BorderSizePixel = 0
+    topbar.Size = UDim2.new(1, 0, 0, 46); topbar.BackgroundColor3 = C.Panel; topbar.BackgroundTransparency = 0.08; topbar.BorderSizePixel = 0
+    local td = Instance.new("Frame", topbar); td.Size = UDim2.new(1, 0, 0, 1); td.Position = UDim2.new(0, 0, 1, -1); td.BackgroundColor3 = C.Border; td.BorderSizePixel = 0
 
-    local topDiv = Instance.new("Frame", topbar)
-    topDiv.Size = UDim2.new(1, 0, 0, 1); topDiv.Position = UDim2.new(0, 0, 1, -1)
-    topDiv.BackgroundColor3 = C.Border; topDiv.BorderSizePixel = 0
+    local logoB = Instance.new("Frame", topbar); logoB.Size = UDim2.fromOffset(42, 26); logoB.Position = UDim2.fromOffset(12, 10)
+    logoB.BackgroundColor3 = Color3.new(1, 1, 1); logoB.BorderSizePixel = 0; addCorner(logoB, 7)
+    local lg = Instance.new("UIGradient", logoB); lg.Color = ColorSequence.new(Color3.fromRGB(0, 195, 225), Color3.fromRGB(0, 230, 175)); lg.Rotation = 45
+    local lt = Instance.new("TextLabel", logoB); lt.Size = UDim2.fromScale(1, 1); lt.BackgroundTransparency = 1
+    lt.Font = Enum.Font.GothamBlack; lt.Text = "MzD"; lt.TextColor3 = Color3.fromRGB(6, 16, 22); lt.TextSize = 12
 
-    local logoBadge = Instance.new("Frame", topbar)
-    logoBadge.Size = UDim2.fromOffset(42, 26); logoBadge.Position = UDim2.fromOffset(12, 10)
-    logoBadge.BackgroundColor3 = Color3.new(1, 1, 1); logoBadge.BorderSizePixel = 0; addCorner(logoBadge, 7)
-    local lg = Instance.new("UIGradient", logoBadge)
-    lg.Color = ColorSequence.new(Color3.fromRGB(0, 195, 225), Color3.fromRGB(0, 230, 175)); lg.Rotation = 45
-    local logoTxt = Instance.new("TextLabel", logoBadge)
-    logoTxt.Size = UDim2.fromScale(1, 1); logoTxt.BackgroundTransparency = 1
-    logoTxt.Font = Enum.Font.GothamBlack; logoTxt.Text = "MzD"; logoTxt.TextColor3 = Color3.fromRGB(6, 16, 22); logoTxt.TextSize = 12
+    local titleL = Instance.new("TextLabel", topbar); titleL.Size = UDim2.fromOffset(72, 46); titleL.Position = UDim2.fromOffset(62, 0)
+    titleL.BackgroundTransparency = 1; titleL.Font = Enum.Font.GothamBold; titleL.Text = "MzD Hub"; titleL.TextColor3 = C.Text; titleL.TextSize = 14; titleL.TextXAlignment = Enum.TextXAlignment.Left
 
-    local titleLbl = Instance.new("TextLabel", topbar)
-    titleLbl.Size = UDim2.fromOffset(72, 46); titleLbl.Position = UDim2.fromOffset(62, 0); titleLbl.BackgroundTransparency = 1
-    titleLbl.Font = Enum.Font.GothamBold; titleLbl.Text = "MzD Hub"; titleLbl.TextColor3 = C.Text; titleLbl.TextSize = 14
-    titleLbl.TextXAlignment = Enum.TextXAlignment.Left
+    local vpPill = Instance.new("Frame", topbar); vpPill.Size = UDim2.fromOffset(38, 18); vpPill.Position = UDim2.fromOffset(130, 14)
+    vpPill.BackgroundColor3 = C.Card; vpPill.BorderSizePixel = 0; addCorner(vpPill, 5); addStroke(vpPill, C.Border, 1)
+    local vt = Instance.new("TextLabel", vpPill); vt.Size = UDim2.fromScale(1, 1); vt.BackgroundTransparency = 1
+    vt.Font = Enum.Font.Code; vt.Text = "v3.7"; vt.TextColor3 = C.Cyan; vt.TextSize = 10
 
-    local verPill = Instance.new("Frame", topbar)
-    verPill.Size = UDim2.fromOffset(38, 18); verPill.Position = UDim2.fromOffset(130, 14)
-    verPill.BackgroundColor3 = C.Card; verPill.BorderSizePixel = 0; addCorner(verPill, 5); addStroke(verPill, C.Border, 1)
-    local verTxt = Instance.new("TextLabel", verPill)
-    verTxt.Size = UDim2.fromScale(1, 1); verTxt.BackgroundTransparency = 1
-    verTxt.Font = Enum.Font.Code; verTxt.Text = "v3.6"; verTxt.TextColor3 = C.Cyan; verTxt.TextSize = 10
-
-    local modePill = Instance.new("Frame", topbar)
-    modePill.Size = UDim2.fromOffset(122, 22); modePill.Position = UDim2.new(1, -198, 0.5, -11)
+    local modePill = Instance.new("Frame", topbar); modePill.Size = UDim2.fromOffset(130, 22); modePill.Position = UDim2.new(1, -206, 0.5, -11)
     modePill.BackgroundColor3 = C.Card; modePill.BorderSizePixel = 0; addCorner(modePill, 11)
     local modeStroke = addStroke(modePill, C.Border, 1)
-
-    local modeDot = Instance.new("Frame", modePill)
-    modeDot.Size = UDim2.fromOffset(7, 7); modeDot.Position = UDim2.new(0, 9, 0.5, -3.5)
+    local modeDot = Instance.new("Frame", modePill); modeDot.Size = UDim2.fromOffset(7, 7); modeDot.Position = UDim2.new(0, 9, 0.5, -3.5)
     modeDot.BackgroundColor3 = C.Muted; modeDot.BorderSizePixel = 0; addCorner(modeDot, 4)
-
-    local modeLbl = Instance.new("TextLabel", modePill)
-    modeLbl.Size = UDim2.new(1, -24, 1, 0); modeLbl.Position = UDim2.fromOffset(21, 0); modeLbl.BackgroundTransparency = 1
-    modeLbl.Font = Enum.Font.GothamBold; modeLbl.Text = "IDLE"; modeLbl.TextColor3 = C.Text; modeLbl.TextSize = 10
+    local modeLbl = Instance.new("TextLabel", modePill); modeLbl.Size = UDim2.new(1, -24, 1, 0); modeLbl.Position = UDim2.fromOffset(21, 0)
+    modeLbl.BackgroundTransparency = 1; modeLbl.Font = Enum.Font.GothamBold; modeLbl.Text = "IDLE"; modeLbl.TextColor3 = C.Text; modeLbl.TextSize = 10
     modeLbl.TextXAlignment = Enum.TextXAlignment.Left; modeLbl.TextTruncate = Enum.TextTruncate.AtEnd
 
-    local minBtn = Instance.new("TextButton", topbar)
-    minBtn.Size = UDim2.fromOffset(28, 28); minBtn.Position = UDim2.new(1, -68, 0.5, -14); minBtn.BackgroundColor3 = C.Card
-    minBtn.Font = Enum.Font.GothamBold; minBtn.Text = "–"; minBtn.TextColor3 = C.Text; minBtn.TextSize = 16; minBtn.BorderSizePixel = 0
+    local minBtn = Instance.new("TextButton", topbar); minBtn.Size = UDim2.fromOffset(28, 28); minBtn.Position = UDim2.new(1, -68, 0.5, -14)
+    minBtn.BackgroundColor3 = C.Card; minBtn.Font = Enum.Font.GothamBold; minBtn.Text = "–"; minBtn.TextColor3 = C.Text; minBtn.TextSize = 16; minBtn.BorderSizePixel = 0
     addCorner(minBtn, 8); addStroke(minBtn, C.Border, 1)
-
-    local closeBtn = Instance.new("TextButton", topbar)
-    closeBtn.Size = UDim2.fromOffset(28, 28); closeBtn.Position = UDim2.new(1, -34, 0.5, -14); closeBtn.BackgroundColor3 = C.Danger
-    closeBtn.Font = Enum.Font.GothamBold; closeBtn.Text = "×"; closeBtn.TextColor3 = Color3.new(1, 1, 1); closeBtn.TextSize = 17; closeBtn.BorderSizePixel = 0
+    local closeBtn = Instance.new("TextButton", topbar); closeBtn.Size = UDim2.fromOffset(28, 28); closeBtn.Position = UDim2.new(1, -34, 0.5, -14)
+    closeBtn.BackgroundColor3 = C.Danger; closeBtn.Font = Enum.Font.GothamBold; closeBtn.Text = "×"; closeBtn.TextColor3 = Color3.new(1, 1, 1); closeBtn.TextSize = 17; closeBtn.BorderSizePixel = 0
     addCorner(closeBtn, 8)
-
-    minBtn.MouseEnter:Connect(function() TweenService:Create(minBtn, TweenInfo.new(0.12), { BackgroundColor3 = C.CardHov }):Play() end)
-    minBtn.MouseLeave:Connect(function() TweenService:Create(minBtn, TweenInfo.new(0.12), { BackgroundColor3 = C.Card }):Play() end)
     closeBtn.MouseButton1Click:Connect(function() cleanupAll(true) end)
 
-    local miniTile = Instance.new("Frame")
-    miniTile.Name = "MzD_MiniSquare"; miniTile.Size = UDim2.fromOffset(58, 58); miniTile.Position = UDim2.fromOffset(24, 180)
-    miniTile.BackgroundColor3 = C.Panel; miniTile.BorderSizePixel = 0; miniTile.Visible = false; miniTile.Parent = sg
+    local miniTile = Instance.new("Frame"); miniTile.Name = "MzD_MiniSquare"; miniTile.Size = UDim2.fromOffset(58, 58)
+    miniTile.Position = UDim2.fromOffset(24, 180); miniTile.BackgroundColor3 = C.Panel; miniTile.BorderSizePixel = 0; miniTile.Visible = false; miniTile.Parent = sg
     addCorner(miniTile, 14)
-
     local miniStroke = addStroke(miniTile, C.Cyan, 1.8, 0.1)
-    local miniGrad = Instance.new("UIGradient", miniStroke)
-    miniGrad.Color = ColorSequence.new(C.Cyan, C.Mint); miniGrad.Rotation = 45
-
-    local miniInner = Instance.new("Frame", miniTile)
-    miniInner.Size = UDim2.new(1, -6, 1, -6); miniInner.Position = UDim2.fromOffset(3, 3)
-    miniInner.BackgroundColor3 = C.Card; miniInner.BorderSizePixel = 0; addCorner(miniInner, 11)
-
-    local miniLogo = Instance.new("TextLabel", miniInner)
-    miniLogo.Size = UDim2.new(1, 0, 0, 26); miniLogo.Position = UDim2.fromOffset(0, 10); miniLogo.BackgroundTransparency = 1
-    miniLogo.Font = Enum.Font.GothamBlack; miniLogo.Text = "MzD"; miniLogo.TextColor3 = C.Cyan; miniLogo.TextSize = 15
-
-    local miniSub = Instance.new("TextLabel", miniInner)
-    miniSub.Size = UDim2.new(1, 0, 0, 14); miniSub.Position = UDim2.fromOffset(0, 32); miniSub.BackgroundTransparency = 1
-    miniSub.Font = Enum.Font.Code; miniSub.Text = "OPEN"; miniSub.TextColor3 = C.Muted; miniSub.TextSize = 9
-
-    local miniDot = Instance.new("Frame", miniTile)
-    miniDot.Size = UDim2.fromOffset(10, 10); miniDot.Position = UDim2.new(1, -12, 0, 4)
+    local mIn = Instance.new("Frame", miniTile); mIn.Size = UDim2.new(1, -6, 1, -6); mIn.Position = UDim2.fromOffset(3, 3); mIn.BackgroundColor3 = C.Card; mIn.BorderSizePixel = 0; addCorner(mIn, 11)
+    local mLg = Instance.new("TextLabel", mIn); mLg.Size = UDim2.new(1, 0, 0, 26); mLg.Position = UDim2.fromOffset(0, 10); mLg.BackgroundTransparency = 1
+    mLg.Font = Enum.Font.GothamBlack; mLg.Text = "MzD"; mLg.TextColor3 = C.Cyan; mLg.TextSize = 15
+    local mSb = Instance.new("TextLabel", mIn); mSb.Size = UDim2.new(1, 0, 0, 14); mSb.Position = UDim2.fromOffset(0, 32); mSb.BackgroundTransparency = 1
+    mSb.Font = Enum.Font.Code; mSb.Text = "OPEN"; mSb.TextColor3 = C.Muted; mSb.TextSize = 9
+    local miniDot = Instance.new("Frame", miniTile); miniDot.Size = UDim2.fromOffset(10, 10); miniDot.Position = UDim2.new(1, -12, 0, 4)
     miniDot.BackgroundColor3 = C.Mint; miniDot.BorderSizePixel = 0; addCorner(miniDot, 5); addStroke(miniDot, C.Bg, 1.5)
 
     local minimized = false
-    local function setMinimized(state)
-        minimized = state; main.Visible = not state; miniTile.Visible = state
-    end
-
+    local function setMinimized(st) minimized = st; main.Visible = not st; miniTile.Visible = st end
     minBtn.MouseButton1Click:Connect(function() setMinimized(true) end)
-    makeDraggable(topbar, main, nil)
-    makeDraggable(miniTile, miniTile, function() setMinimized(false) end)
-
+    makeDraggable(topbar, main, nil); makeDraggable(miniTile, miniTile, function() setMinimized(false) end)
     bind(UserInputService.InputBegan, function(inp, gp)
         if not gp and inp.KeyCode == Enum.KeyCode.RightControl then
             if minimized then setMinimized(false) else main.Visible = not main.Visible end
         end
     end)
 
-    local kpiStrip = Instance.new("Frame", main)
-    kpiStrip.Size = UDim2.new(1, -24, 0, 62); kpiStrip.Position = UDim2.fromOffset(12, 54); kpiStrip.BackgroundTransparency = 1
-
-    local function mkKpi(xScale, wScale, label, accent, withBar)
-        local box = Instance.new("Frame", kpiStrip)
-        box.Size = UDim2.new(wScale, -6, 1, 0); box.Position = UDim2.new(xScale, 3, 0, 0)
-        box.BackgroundColor3 = C.Panel; box.BorderSizePixel = 0; addCorner(box, 10); addStroke(box, C.Border, 1)
-
-        local t = Instance.new("TextLabel", box)
-        t.Size = UDim2.new(1, -14, 0, 14); t.Position = UDim2.fromOffset(9, 7); t.BackgroundTransparency = 1
-        t.Font = Enum.Font.Code; t.TextSize = 9; t.TextColor3 = C.Muted; t.TextXAlignment = Enum.TextXAlignment.Left; t.Text = label
-
-        local v = Instance.new("TextLabel", box)
-        v.Size = UDim2.new(1, -14, 0, 22); v.Position = UDim2.fromOffset(9, 21); v.BackgroundTransparency = 1
-        v.Font = Enum.Font.GothamBold; v.TextSize = 14; v.TextColor3 = accent; v.TextXAlignment = Enum.TextXAlignment.Left
-        v.TextTruncate = Enum.TextTruncate.AtEnd; v.Text = "—"
-
-        local s = Instance.new("TextLabel", box)
-        s.Size = UDim2.new(1, -14, 0, 12); s.Position = UDim2.fromOffset(9, 43); s.BackgroundTransparency = 1
-        s.Font = Enum.Font.Gotham; s.TextSize = 9; s.TextColor3 = C.Muted; s.TextXAlignment = Enum.TextXAlignment.Left
-        s.TextTruncate = Enum.TextTruncate.AtEnd; s.Text = ""
-
-        local barFill = nil
-        if withBar then
-            local barBg = Instance.new("Frame", box)
-            barBg.Size = UDim2.new(1, -18, 0, 4); barBg.Position = UDim2.new(0, 9, 1, -10)
-            barBg.BackgroundColor3 = C.Off; barBg.BorderSizePixel = 0; addCorner(barBg, 2)
-            barFill = Instance.new("Frame", barBg)
-            barFill.Size = UDim2.new(0, 0, 1, 0); barFill.BackgroundColor3 = accent; barFill.BorderSizePixel = 0; addCorner(barFill, 2)
-            s.Visible = false
+    local kpiStrip = Instance.new("Frame", main); kpiStrip.Size = UDim2.new(1, -24, 0, 62); kpiStrip.Position = UDim2.fromOffset(12, 54); kpiStrip.BackgroundTransparency = 1
+    local function mkKpi(xs, ws, lbl, acc, bar)
+        local b = Instance.new("Frame", kpiStrip); b.Size = UDim2.new(ws, -6, 1, 0); b.Position = UDim2.new(xs, 3, 0, 0)
+        b.BackgroundColor3 = C.Panel; b.BorderSizePixel = 0; addCorner(b, 10); addStroke(b, C.Border, 1)
+        local t = Instance.new("TextLabel", b); t.Size = UDim2.new(1, -14, 0, 14); t.Position = UDim2.fromOffset(9, 7); t.BackgroundTransparency = 1
+        t.Font = Enum.Font.Code; t.TextSize = 9; t.TextColor3 = C.Muted; t.TextXAlignment = Enum.TextXAlignment.Left; t.Text = lbl
+        local v = Instance.new("TextLabel", b); v.Size = UDim2.new(1, -14, 0, 22); v.Position = UDim2.fromOffset(9, 21); v.BackgroundTransparency = 1
+        v.Font = Enum.Font.GothamBold; v.TextSize = 14; v.TextColor3 = acc; v.TextXAlignment = Enum.TextXAlignment.Left; v.TextTruncate = Enum.TextTruncate.AtEnd; v.Text = "—"
+        local s = Instance.new("TextLabel", b); s.Size = UDim2.new(1, -14, 0, 12); s.Position = UDim2.fromOffset(9, 43); s.BackgroundTransparency = 1
+        s.Font = Enum.Font.Gotham; s.TextSize = 9; s.TextColor3 = C.Muted; s.TextXAlignment = Enum.TextXAlignment.Left; s.TextTruncate = Enum.TextTruncate.AtEnd; s.Text = ""
+        local bf = nil
+        if bar then
+            local bg = Instance.new("Frame", b); bg.Size = UDim2.new(1, -18, 0, 4); bg.Position = UDim2.new(0, 9, 1, -10); bg.BackgroundColor3 = C.Off; bg.BorderSizePixel = 0; addCorner(bg, 2)
+            bf = Instance.new("Frame", bg); bf.Size = UDim2.new(0, 0, 1, 0); bf.BackgroundColor3 = acc; bf.BorderSizePixel = 0; addCorner(bf, 2); s.Visible = false
         end
-        return v, s, barFill
+        return v, s, bf
     end
-
     local kpiRbVal, kpiRbSub = mkKpi(0.00, 0.21, "REBIRTHS", C.Amber, false)
     local kpiBpVal, _, kpiBpBar = mkKpi(0.21, 0.34, "BRAINPOWER / DOEL", C.Mint, true)
     local kpiBaseVal, _, kpiBaseBar = mkKpi(0.55, 0.22, "BASE MAX", C.Cyan, true)
     local kpiBookVal, kpiBookSub = mkKpi(0.77, 0.23, "ACTIEF BOEK", C.Text, false)
 
-    local navWrap = Instance.new("Frame", main)
-    navWrap.Size = UDim2.new(1, -24, 0, 34); navWrap.Position = UDim2.fromOffset(12, 124)
+    local navWrap = Instance.new("Frame", main); navWrap.Size = UDim2.new(1, -24, 0, 34); navWrap.Position = UDim2.fromOffset(12, 124)
     navWrap.BackgroundColor3 = C.Panel; navWrap.BorderSizePixel = 0; addCorner(navWrap, 9); addStroke(navWrap, C.Border, 1)
-
-    local contentArea = Instance.new("Frame", main)
-    contentArea.Size = UDim2.new(1, -24, 1, -174); contentArea.Position = UDim2.fromOffset(12, 164); contentArea.BackgroundTransparency = 1
+    local contentArea = Instance.new("Frame", main); contentArea.Size = UDim2.new(1, -24, 1, -174); contentArea.Position = UDim2.fromOffset(12, 164); contentArea.BackgroundTransparency = 1
 
     local tabs, pages = {}, {}
-    local function createTab(name, xScale, wScale)
-        local btn = Instance.new("TextButton", navWrap)
-        btn.Size = UDim2.new(wScale, -6, 1, -6); btn.Position = UDim2.new(xScale, 3, 0, 3)
-        btn.BackgroundColor3 = C.Panel; btn.BackgroundTransparency = 1
-        btn.Font = Enum.Font.GothamBold; btn.Text = name; btn.TextColor3 = C.Muted; btn.TextSize = 11; btn.BorderSizePixel = 0
-        addCorner(btn, 7)
-
-        local page = Instance.new("ScrollingFrame", contentArea)
-        page.Size = UDim2.fromScale(1, 1); page.BackgroundTransparency = 1; page.BorderSizePixel = 0
-        page.ScrollBarThickness = 3; page.ScrollBarImageColor3 = C.Border; page.CanvasSize = UDim2.fromOffset(0, 0)
-        page.AutomaticCanvasSize = Enum.AutomaticSize.Y; page.Visible = false
-        local layout = Instance.new("UIListLayout", page); layout.Padding = UDim.new(0, 8); layout.SortOrder = Enum.SortOrder.LayoutOrder
-        local pad = Instance.new("UIPadding", page); pad.PaddingRight = UDim.new(0, 4); pad.PaddingBottom = UDim.new(0, 6)
-
-        tabs[name] = btn; pages[name] = page
+    local function createTab(name, xs, ws)
+        local btn = Instance.new("TextButton", navWrap); btn.Size = UDim2.new(ws, -6, 1, -6); btn.Position = UDim2.new(xs, 3, 0, 3)
+        btn.BackgroundColor3 = C.Panel; btn.BackgroundTransparency = 1; btn.Font = Enum.Font.GothamBold; btn.Text = name; btn.TextColor3 = C.Muted; btn.TextSize = 11; btn.BorderSizePixel = 0; addCorner(btn, 7)
+        local pg = Instance.new("ScrollingFrame", contentArea); pg.Size = UDim2.fromScale(1, 1); pg.BackgroundTransparency = 1; pg.BorderSizePixel = 0
+        pg.ScrollBarThickness = 3; pg.ScrollBarImageColor3 = C.Border; pg.CanvasSize = UDim2.fromOffset(0, 0); pg.AutomaticCanvasSize = Enum.AutomaticSize.Y; pg.Visible = false
+        local lay = Instance.new("UIListLayout", pg); lay.Padding = UDim.new(0, 7); lay.SortOrder = Enum.SortOrder.LayoutOrder
+        local pad = Instance.new("UIPadding", pg); pad.PaddingRight = UDim.new(0, 4); pad.PaddingBottom = UDim.new(0, 6)
+        tabs[name] = btn; pages[name] = pg
         btn.MouseButton1Click:Connect(function()
-            for tName, tBtn in pairs(tabs) do
-                local active = (tName == name)
-                tBtn.BackgroundTransparency = active and 0 or 1
-                tBtn.BackgroundColor3 = C.BtnTeal
-                tBtn.TextColor3 = active and C.Cyan or C.Muted
-                pages[tName].Visible = active
+            for tn, tb in pairs(tabs) do
+                local act = (tn == name)
+                tb.BackgroundTransparency = act and 0 or 1; tb.BackgroundColor3 = C.BtnTeal; tb.TextColor3 = act and C.Cyan or C.Muted; pages[tn].Visible = act
             end
         end)
-        return page
+        return pg
     end
 
-    local function createToggleCard(parentPage, labelText, subText, cfgKey, order, onToggle)
-        local card = Instance.new("Frame", parentPage)
-        card.Size = UDim2.new(1, -2, 0, 48); card.BackgroundColor3 = C.Card; card.BorderSizePixel = 0; card.LayoutOrder = order
-        addCorner(card, 9); addStroke(card, C.Border, 1)
-
-        local stripe = Instance.new("Frame", card)
-        stripe.Size = UDim2.new(0, 3, 0, 26); stripe.Position = UDim2.new(0, 0, 0.5, -13)
-        stripe.BackgroundColor3 = C.Mint; stripe.BorderSizePixel = 0; addCorner(stripe, 2)
-
-        local lbl = Instance.new("TextLabel", card)
-        lbl.Size = UDim2.new(1, -76, 0, 20); lbl.Position = UDim2.fromOffset(14, 6); lbl.BackgroundTransparency = 1
-        lbl.Font = Enum.Font.GothamBold; lbl.Text = labelText; lbl.TextColor3 = C.Text; lbl.TextSize = 12; lbl.TextXAlignment = Enum.TextXAlignment.Left
-
-        local sub = Instance.new("TextLabel", card)
-        sub.Size = UDim2.new(1, -76, 0, 16); sub.Position = UDim2.fromOffset(14, 25); sub.BackgroundTransparency = 1
-        sub.Font = Enum.Font.Gotham; sub.Text = subText; sub.TextColor3 = C.Muted; sub.TextSize = 10
-        sub.TextXAlignment = Enum.TextXAlignment.Left; sub.TextTruncate = Enum.TextTruncate.AtEnd
-
-        local switchBg = Instance.new("TextButton", card)
-        switchBg.Size = UDim2.fromOffset(44, 22); switchBg.Position = UDim2.new(1, -56, 0.5, -11)
-        switchBg.Text = ""; switchBg.AutoButtonColor = false; switchBg.BorderSizePixel = 0; addCorner(switchBg, 11)
-
-        local knob = Instance.new("Frame", switchBg)
-        knob.Size = UDim2.fromOffset(16, 16); knob.BackgroundColor3 = Color3.new(1, 1, 1); knob.BorderSizePixel = 0; addCorner(knob, 8)
-
-        local function updateVisual(instant)
-            local on = cfg[cfgKey]
-            local bgCol = on and C.Mint or C.Off
-            local knobPos = on and UDim2.fromOffset(25, 3) or UDim2.fromOffset(3, 3)
-            local stripeAlpha = on and 0 or 1
-            if instant then
-                switchBg.BackgroundColor3 = bgCol; knob.Position = knobPos; stripe.BackgroundTransparency = stripeAlpha
+    local function mkToggle(pg, title, sub, key, ord, cb)
+        local c = Instance.new("Frame", pg); c.Size = UDim2.new(1, -2, 0, 46); c.BackgroundColor3 = C.Card; c.BorderSizePixel = 0; c.LayoutOrder = ord
+        addCorner(c, 9); addStroke(c, C.Border, 1)
+        local st = Instance.new("Frame", c); st.Size = UDim2.new(0, 3, 0, 24); st.Position = UDim2.new(0, 0, 0.5, -12); st.BackgroundColor3 = C.Mint; st.BorderSizePixel = 0; addCorner(st, 2)
+        local lb = Instance.new("TextLabel", c); lb.Size = UDim2.new(1, -76, 0, 18); lb.Position = UDim2.fromOffset(14, 6); lb.BackgroundTransparency = 1
+        lb.Font = Enum.Font.GothamBold; lb.Text = title; lb.TextColor3 = C.Text; lb.TextSize = 12; lb.TextXAlignment = Enum.TextXAlignment.Left
+        local sb = Instance.new("TextLabel", c); sb.Size = UDim2.new(1, -76, 0, 15); sb.Position = UDim2.fromOffset(14, 24); sb.BackgroundTransparency = 1
+        sb.Font = Enum.Font.Gotham; sb.Text = sub; sb.TextColor3 = C.Muted; sb.TextSize = 10; sb.TextXAlignment = Enum.TextXAlignment.Left; sb.TextTruncate = Enum.TextTruncate.AtEnd
+        local sw = Instance.new("TextButton", c); sw.Size = UDim2.fromOffset(44, 22); sw.Position = UDim2.new(1, -56, 0.5, -11); sw.Text = ""; sw.AutoButtonColor = false; sw.BorderSizePixel = 0; addCorner(sw, 11)
+        local kn = Instance.new("Frame", sw); kn.Size = UDim2.fromOffset(16, 16); kn.BackgroundColor3 = Color3.new(1, 1, 1); kn.BorderSizePixel = 0; addCorner(kn, 8)
+        local function sync(inst)
+            local on = cfg[key]
+            if inst then sw.BackgroundColor3 = on and C.Mint or C.Off; kn.Position = on and UDim2.fromOffset(25, 3) or UDim2.fromOffset(3, 3); st.BackgroundTransparency = on and 0 or 1
             else
-                TweenService:Create(switchBg, TweenInfo.new(0.16), { BackgroundColor3 = bgCol }):Play()
-                TweenService:Create(knob, TweenInfo.new(0.16), { Position = knobPos }):Play()
-                TweenService:Create(stripe, TweenInfo.new(0.16), { BackgroundTransparency = stripeAlpha }):Play()
+                TweenService:Create(sw, TweenInfo.new(0.15), { BackgroundColor3 = on and C.Mint or C.Off }):Play()
+                TweenService:Create(kn, TweenInfo.new(0.15), { Position = on and UDim2.fromOffset(25, 3) or UDim2.fromOffset(3, 3) }):Play()
+                TweenService:Create(st, TweenInfo.new(0.15), { BackgroundTransparency = on and 0 or 1 }):Play()
             end
         end
-
-        uiSyncCallbacks[cfgKey] = function() updateVisual(false) end
-        switchBg.MouseButton1Click:Connect(function()
-            cfg[cfgKey] = not cfg[cfgKey]; updateVisual(false)
-            if onToggle then pcall(onToggle, cfg[cfgKey]) end
-        end)
-        card.MouseEnter:Connect(function() TweenService:Create(card, TweenInfo.new(0.1), { BackgroundColor3 = C.CardHov }):Play() end)
-        card.MouseLeave:Connect(function() TweenService:Create(card, TweenInfo.new(0.1), { BackgroundColor3 = C.Card }):Play() end)
-        updateVisual(true)
+        uiSyncCallbacks[key] = function() sync(false) end
+        sw.MouseButton1Click:Connect(function() cfg[key] = not cfg[key]; sync(false); if cb then pcall(cb, cfg[key]) end end)
+        sync(true)
     end
 
-    local function createActionButton(parentPage, labelText, color, order, callback)
-        local btn = Instance.new("TextButton", parentPage)
-        btn.Size = UDim2.new(1, -2, 0, 32); btn.BackgroundColor3 = color; btn.Font = Enum.Font.GothamBold
-        btn.Text = labelText; btn.TextColor3 = C.Text; btn.TextSize = 12; btn.BorderSizePixel = 0; btn.LayoutOrder = order
-        addCorner(btn, 8); addStroke(btn, C.Cyan, 1, 0.45)
-        btn.MouseButton1Click:Connect(function() callback(btn) end)
-        return btn
+    local function mkBtn(pg, txt, col, ord, cb)
+        local b = Instance.new("TextButton", pg); b.Size = UDim2.new(1, -2, 0, 31); b.BackgroundColor3 = col
+        b.Font = Enum.Font.GothamBold; b.Text = txt; b.TextColor3 = C.Text; b.TextSize = 12; b.BorderSizePixel = 0; b.LayoutOrder = ord
+        addCorner(b, 8); addStroke(b, C.Cyan, 1, 0.45); b.MouseButton1Click:Connect(function() cb(b) end); return b
     end
 
-    -- ==========================================
     -- TAB 1: TRAIN & BASE
-    -- ==========================================
     local pageTrain = createTab("Train & Base", 0.00, 0.25)
-    createToggleCard(pageTrain, "Book Training (Equip + Buy + 2x)", "Pakt beste boek, koopt betere & claimt 2x bonus", "AutoBookTrain", 1, function(on)
-        if on and not isBlastFarmingActive() then equipBestBookNow() end
-    end)
-    createToggleCard(pageTrain, "Auto Rebirth", "Rebirth zodra BrainPower het doel bereikt", "AutoRebirth", 2)
-    createToggleCard(pageTrain, "Auto Max Base Brainrots", "Upgradet naar max en gaat zelf uit als alles MAX is", "AutoUpgradeBrainrots", 3)
-
-    createActionButton(pageTrain, "Collect All Cash Nu", C.BtnTeal, 4, function(btn)
-        local n = collectAllBaseCashNow()
-        btn.Text = "Geïnd (" .. tostring(n) .. " slots)!"
-        task.delay(1.2, function() if btn and btn.Parent then btn.Text = "Collect All Cash Nu" end end)
+    mkToggle(pageTrain, "Book Training (Equip + Buy + 2x)", "Pakt beste boek, koopt betere & claimt 2x bonus", "AutoBookTrain", 1, function(on) if on and not isBlastFarmingActive() then equipBestBookNow() end end)
+    mkToggle(pageTrain, "Auto Rebirth", "Rebirth zodra BrainPower het doel bereikt", "AutoRebirth", 2)
+    mkToggle(pageTrain, "Auto Max Base Brainrots", "Upgradet naar max en gaat zelf uit als alles MAX is", "AutoUpgradeBrainrots", 3)
+    mkToggle(pageTrain, "Auto Claim Playtime & Daily", "Claimt spins, Divine, Secret Totem & Eternal automatisch", "AutoClaimRewards", 4)
+    mkBtn(pageTrain, "Collect All Cash Nu", C.BtnTeal, 5, function(b)
+        local n = collectAllBaseCashNow(); b.Text = "Geïnd (" .. tostring(n) .. " slots)!"
+        task.delay(1.2, function() if b and b.Parent then b.Text = "Collect All Cash Nu" end end)
     end)
 
-    local slotsCard = Instance.new("Frame", pageTrain)
-    slotsCard.Size = UDim2.new(1, -2, 0, 20); slotsCard.AutomaticSize = Enum.AutomaticSize.Y
-    slotsCard.BackgroundColor3 = C.Panel; slotsCard.BorderSizePixel = 0; slotsCard.LayoutOrder = 5
-    addCorner(slotsCard, 9); addStroke(slotsCard, C.Border, 1)
-    local scPad = Instance.new("UIPadding", slotsCard)
-    scPad.PaddingTop = UDim.new(0, 8); scPad.PaddingBottom = UDim.new(0, 8)
-    scPad.PaddingLeft = UDim.new(0, 10); scPad.PaddingRight = UDim.new(0, 10)
-    local scLayout = Instance.new("UIListLayout", slotsCard); scLayout.Padding = UDim.new(0, 4)
+    local slotsCard = Instance.new("Frame", pageTrain); slotsCard.Size = UDim2.new(1, -2, 0, 20); slotsCard.AutomaticSize = Enum.AutomaticSize.Y
+    slotsCard.BackgroundColor3 = C.Panel; slotsCard.BorderSizePixel = 0; slotsCard.LayoutOrder = 6; addCorner(slotsCard, 9); addStroke(slotsCard, C.Border, 1)
+    local scP = Instance.new("UIPadding", slotsCard); scP.PaddingTop = UDim.new(0, 8); scP.PaddingBottom = UDim.new(0, 8); scP.PaddingLeft = UDim.new(0, 10); scP.PaddingRight = UDim.new(0, 10)
+    Instance.new("UIListLayout", slotsCard).Padding = UDim.new(0, 4)
+    local sHdr = Instance.new("TextLabel", slotsCard); sHdr.Size = UDim2.new(1, 0, 0, 14); sHdr.BackgroundTransparency = 1; sHdr.Font = Enum.Font.Code; sHdr.Text = "BASE BRAINROTS"; sHdr.TextColor3 = C.Cyan; sHdr.TextSize = 10; sHdr.TextXAlignment = Enum.TextXAlignment.Left
+    local slotsLbl = Instance.new("TextLabel", slotsCard); slotsLbl.Size = UDim2.new(1, 0, 0, 0); slotsLbl.AutomaticSize = Enum.AutomaticSize.Y; slotsLbl.BackgroundTransparency = 1
+    slotsLbl.Font = Enum.Font.Code; slotsLbl.TextColor3 = C.Text; slotsLbl.TextSize = 10; slotsLbl.TextXAlignment = Enum.TextXAlignment.Left; slotsLbl.TextYAlignment = Enum.TextYAlignment.Top; slotsLbl.Text = "Base laden..."
 
-    local slotsHdr = Instance.new("TextLabel", slotsCard)
-    slotsHdr.Size = UDim2.new(1, 0, 0, 14); slotsHdr.BackgroundTransparency = 1; slotsHdr.Font = Enum.Font.Code
-    slotsHdr.Text = "BASE BRAINROTS"; slotsHdr.TextColor3 = C.Cyan; slotsHdr.TextSize = 10; slotsHdr.TextXAlignment = Enum.TextXAlignment.Left
-
-    local slotsLbl = Instance.new("TextLabel", slotsCard)
-    slotsLbl.Size = UDim2.new(1, 0, 0, 0); slotsLbl.AutomaticSize = Enum.AutomaticSize.Y; slotsLbl.BackgroundTransparency = 1
-    slotsLbl.Font = Enum.Font.Code; slotsLbl.TextColor3 = C.Text; slotsLbl.TextSize = 10
-    slotsLbl.TextXAlignment = Enum.TextXAlignment.Left; slotsLbl.TextYAlignment = Enum.TextYAlignment.Top; slotsLbl.Text = "Base laden..."
-
-    -- ==========================================
-    -- TAB 2: EVENTS (PRIORITEIT & AUTO-SWITCH)
-    -- ==========================================
+    -- TAB 2: EVENTS
     local pageEvents = createTab("Events", 0.25, 0.25)
+    local evCard = Instance.new("Frame", pageEvents); evCard.Size = UDim2.new(1, -2, 0, 86); evCard.BackgroundColor3 = C.Panel; evCard.BorderSizePixel = 0; evCard.LayoutOrder = 1
+    addCorner(evCard, 9); local eventCardStroke = addStroke(evCard, C.Border, 1)
+    local eventHdr = Instance.new("TextLabel", evCard); eventHdr.Size = UDim2.new(1, -20, 0, 14); eventHdr.Position = UDim2.fromOffset(10, 7); eventHdr.BackgroundTransparency = 1
+    eventHdr.Font = Enum.Font.Code; eventHdr.Text = "EVENT PRIORITEIT  ·  Laden..."; eventHdr.TextColor3 = C.Cyan; eventHdr.TextSize = 10; eventHdr.TextXAlignment = Enum.TextXAlignment.Left
+    local eventInfoLbl = Instance.new("TextLabel", evCard); eventInfoLbl.Size = UDim2.new(1, -20, 0, 56); eventInfoLbl.Position = UDim2.fromOffset(10, 23); eventInfoLbl.BackgroundTransparency = 1
+    eventInfoLbl.Font = Enum.Font.GothamMedium; eventInfoLbl.TextColor3 = C.Text; eventInfoLbl.TextSize = 10.5; eventInfoLbl.TextXAlignment = Enum.TextXAlignment.Left; eventInfoLbl.TextYAlignment = Enum.TextYAlignment.Top
+    eventInfoLbl.Text = "Laden..."
 
-    local eventCard = Instance.new("Frame", pageEvents)
-    eventCard.Size = UDim2.new(1, -2, 0, 74); eventCard.BackgroundColor3 = C.Panel; eventCard.BorderSizePixel = 0; eventCard.LayoutOrder = 1
-    addCorner(eventCard, 9)
-    local eventCardStroke = addStroke(eventCard, C.Border, 1)
+    mkToggle(pageEvents, "1. Auto Farm Boss Event", "Pauzeert Book Train -> Boss blast & ballen -> Hervat", "AutoBossEvent", 2, function(on) if on then local r = getActiveEventReason(); if r then engageEventMode(r) end end end)
+    mkToggle(pageEvents, "2. Auto Farm Lucky Oni Event", "Stopt Book Train -> Vangt fruit in vlucht (10 = 1 Roll)", "AutoOniEvent", 3, function(on) if on then local r = getActiveEventReason(); if r then engageEventMode(r) end end end)
+    mkToggle(pageEvents, "Auto Roll Lucky Oni (Optioneel)", "Roept Oni.Roll aan zodra Rolls > 0 (args ongecheckt)", "AutoOniRoll", 4)
+    mkToggle(pageEvents, "3. Auto Blast Modifier Events (7x+)", "Lava 8x · Electric 7.5x · Hacker 7x · Taco 7x", "AutoModifierEvents", 5)
+    mkToggle(pageEvents, "4. Auto Candy Storm Event", "Vangt snoep tijdens vlucht zodra CandyStorm actief is", "AutoCandyStorm", 6)
+    mkToggle(pageEvents, "Terug naar trainingsplek na Event", "Zet je na afloop terug op je vorige trainingsplek", "ReturnAfterEvent", 7)
+    mkToggle(pageEvents, "Auto Wheel Spin (Fast)", "Remote (3x bij Golden Wheel, geen TP)", "AutoWheel", 8)
+    mkToggle(pageEvents, "Save voor Golden Wheel", "Spaart tot WheelGolden; draait 1 bij 10/10 cap", "WheelSaveForGolden", 9)
+    mkToggle(pageEvents, "Auto TP Bonus TrainingZone (X2–X5)", "Pakt PowerEvent zones (pauzeert bij top-events)", "AutoTrainZoneTP", 10)
 
-    local eventHdr = Instance.new("TextLabel", eventCard)
-    eventHdr.Size = UDim2.new(1, -20, 0, 14); eventHdr.Position = UDim2.fromOffset(10, 7); eventHdr.BackgroundTransparency = 1
-    eventHdr.Font = Enum.Font.Code; eventHdr.Text = "EVENT PRIORITEIT  ·  Laden..."; eventHdr.TextColor3 = C.Cyan
-    eventHdr.TextSize = 10; eventHdr.TextXAlignment = Enum.TextXAlignment.Left
+    local wheelCard = Instance.new("Frame", pageEvents); wheelCard.Size = UDim2.new(1, -2, 0, 48); wheelCard.BackgroundColor3 = C.Panel; wheelCard.BorderSizePixel = 0; wheelCard.LayoutOrder = 11
+    addCorner(wheelCard, 9); local wheelCardStroke = addStroke(wheelCard, C.Border, 1)
+    local wheelHdr = Instance.new("TextLabel", wheelCard); wheelHdr.Size = UDim2.new(1, -20, 0, 14); wheelHdr.Position = UDim2.fromOffset(10, 6); wheelHdr.BackgroundTransparency = 1
+    wheelHdr.Font = Enum.Font.Code; wheelHdr.Text = "WHEEL STATUS"; wheelHdr.TextColor3 = C.Cyan; wheelHdr.TextSize = 10; wheelHdr.TextXAlignment = Enum.TextXAlignment.Left
+    local wheelInfoLbl = Instance.new("TextLabel", wheelCard); wheelInfoLbl.Size = UDim2.new(1, -20, 0, 18); wheelInfoLbl.Position = UDim2.fromOffset(10, 22); wheelInfoLbl.BackgroundTransparency = 1
+    wheelInfoLbl.Font = Enum.Font.GothamMedium; wheelInfoLbl.TextColor3 = C.Text; wheelInfoLbl.TextSize = 11; wheelInfoLbl.TextXAlignment = Enum.TextXAlignment.Left; wheelInfoLbl.Text = "—"
 
-    local eventInfoLbl = Instance.new("TextLabel", eventCard)
-    eventInfoLbl.Size = UDim2.new(1, -20, 0, 44); eventInfoLbl.Position = UDim2.fromOffset(10, 23); eventInfoLbl.BackgroundTransparency = 1
-    eventInfoLbl.Font = Enum.Font.GothamMedium; eventInfoLbl.TextColor3 = C.Text; eventInfoLbl.TextSize = 11
-    eventInfoLbl.TextXAlignment = Enum.TextXAlignment.Left; eventInfoLbl.TextYAlignment = Enum.TextYAlignment.Top
-    eventInfoLbl.Text = "1. Boss Event: —\n2. Golden Wheel: —\n3. TrainingZone: —   ·   4. LuckyOni: Nog mappen"
-
-    createToggleCard(pageEvents, "1. Auto Farm Boss Event (Auto-Switch)", "Stopt Book Train bij Boss -> Farmt Boss -> Hervat Book Train", "AutoBossEvent", 2, function(on)
-        if on and isBossActive() then
-            engageBossEventMode()
-        elseif not on and State.pendingEventReturn and not cfg.AutoBlast then
-            State.needsZoneReset = false
-        end
-    end)
-    createToggleCard(pageEvents, "Terug naar trainingsplek na Event", "Zet je na afloop van Boss Event weer op je oude plek", "ReturnAfterEvent", 3)
-    createToggleCard(pageEvents, "2. Auto Wheel Spin (Fast)", "Draait remote (3x rewards bij Golden Wheel, geen TP)", "AutoWheel", 4)
-    createToggleCard(pageEvents, "Save voor Golden Wheel", "Spaart tot WheelGolden; draait 1 bij 10/10 cap", "WheelSaveForGolden", 5)
-    createToggleCard(pageEvents, "3. Auto TP Bonus TrainingZone", "Pakt X2/X3TrainingZone (pauzeert tijdens Boss Event)", "AutoTrainZoneTP", 6)
-
-    local wheelCard = Instance.new("Frame", pageEvents)
-    wheelCard.Size = UDim2.new(1, -2, 0, 50); wheelCard.BackgroundColor3 = C.Panel; wheelCard.BorderSizePixel = 0; wheelCard.LayoutOrder = 7
-    addCorner(wheelCard, 9)
-    local wheelCardStroke = addStroke(wheelCard, C.Border, 1)
-
-    local wheelHdr = Instance.new("TextLabel", wheelCard)
-    wheelHdr.Size = UDim2.new(1, -20, 0, 14); wheelHdr.Position = UDim2.fromOffset(10, 7); wheelHdr.BackgroundTransparency = 1
-    wheelHdr.Font = Enum.Font.Code; wheelHdr.Text = "WHEEL STATUS  ·  Laden..."; wheelHdr.TextColor3 = C.Cyan
-    wheelHdr.TextSize = 10; wheelHdr.TextXAlignment = Enum.TextXAlignment.Left
-
-    local wheelInfoLbl = Instance.new("TextLabel", wheelCard)
-    wheelInfoLbl.Size = UDim2.new(1, -20, 0, 18); wheelInfoLbl.Position = UDim2.fromOffset(10, 24); wheelInfoLbl.BackgroundTransparency = 1
-    wheelInfoLbl.Font = Enum.Font.GothamMedium; wheelInfoLbl.TextColor3 = C.Text; wheelInfoLbl.TextSize = 11
-    wheelInfoLbl.TextXAlignment = Enum.TextXAlignment.Left; wheelInfoLbl.TextTruncate = Enum.TextTruncate.AtEnd
-    wheelInfoLbl.Text = "Spins: 0  ·  Free: 0/10  ·  Volgende: --:--  ·  Golden: Nee"
-
-    -- ==========================================
     -- TAB 3: BLAST & BOSS
-    -- ==========================================
     local pageBlast = createTab("Blast & Boss", 0.50, 0.25)
-    createToggleCard(pageBlast, "Auto Blast Farm (Altijd)", "Permanent Blast farmen (ook zonder actief Boss Event)", "AutoBlast", 1)
-    createToggleCard(pageBlast, "Auto Sell (Als Vol)", "Verkoopt niet-favorieten bij volle inventory", "AutoSellWhenFull", 2)
-    createToggleCard(pageBlast, "Boss Ball Run & Luchtballen", "Rent langs alle grondballen (10-stud radius!)", "BossBallMagnet", 3)
-    createToggleCard(pageBlast, "Speed & Magnet Step Assist", "Veilige 22-stud stappen + forward boost vóór wave", "BossStepAssist", 4)
-    createToggleCard(pageBlast, "Ontwijk Boss Blokken & Jump", "Raycast ontwijkt LavaProp-muren + springt over golven", "BossAvoidWalls", 5)
-    createToggleCard(pageBlast, "Skip Drop & Chase Cutscenes", "Slaat dozen/totem popups & boss-intro direct over", "SkipAllCutscenes", 6)
+    mkToggle(pageBlast, "Auto Blast Farm (Altijd)", "Permanent Blast farmen (ook zonder actief event)", "AutoBlast", 1)
+    mkToggle(pageBlast, "Auto Sell (Als Vol)", "Verkoopt niet-favorieten bij volle inventory", "AutoSellWhenFull", 2)
+    mkToggle(pageBlast, "Boss Ball Run & Luchtballen", "Rent langs alle grondballen (10-stud radius!)", "BossBallMagnet", 3)
+    mkToggle(pageBlast, "Speed & Magnet Step Assist", "Veilige 22-stud stappen + forward boost vóór wave", "BossStepAssist", 4)
+    mkToggle(pageBlast, "Ontwijk Boss Blokken & Jump", "Raycast ontwijkt LavaProp-muren + springt over golven", "BossAvoidWalls", 5)
+    mkToggle(pageBlast, "Skip Drop & Chase Cutscenes", "Slaat dozen/totem popups & boss-intro direct over", "SkipAllCutscenes", 6)
 
-    local bossLiveCard = Instance.new("Frame", pageBlast)
-    bossLiveCard.Size = UDim2.new(1, -2, 0, 56); bossLiveCard.BackgroundColor3 = C.Panel; bossLiveCard.BorderSizePixel = 0; bossLiveCard.LayoutOrder = 7
-    addCorner(bossLiveCard, 9); addStroke(bossLiveCard, C.Border, 1)
+    local bCard = Instance.new("Frame", pageBlast); bCard.Size = UDim2.new(1, -2, 0, 56); bCard.BackgroundColor3 = C.Panel; bCard.BorderSizePixel = 0; bCard.LayoutOrder = 7
+    addCorner(bCard, 9); addStroke(bCard, C.Border, 1)
+    local bHdr = Instance.new("TextLabel", bCard); bHdr.Size = UDim2.new(1, -20, 0, 14); bHdr.Position = UDim2.fromOffset(10, 7); bHdr.BackgroundTransparency = 1
+    bHdr.Font = Enum.Font.Code; bHdr.Text = "LIVE BOSS & ONI VLIEG STATUS"; bHdr.TextColor3 = C.Cyan; bHdr.TextSize = 10; bHdr.TextXAlignment = Enum.TextXAlignment.Left
+    local bossInfoLbl = Instance.new("TextLabel", bCard); bossInfoLbl.Size = UDim2.new(1, -20, 0, 26); bossInfoLbl.Position = UDim2.fromOffset(10, 24); bossInfoLbl.BackgroundTransparency = 1
+    bossInfoLbl.Font = Enum.Font.GothamMedium; bossInfoLbl.TextColor3 = C.Text; bossInfoLbl.TextSize = 11; bossInfoLbl.TextXAlignment = Enum.TextXAlignment.Left; bossInfoLbl.Text = "—"
 
-    local bossHdr = Instance.new("TextLabel", bossLiveCard)
-    bossHdr.Size = UDim2.new(1, -20, 0, 14); bossHdr.Position = UDim2.fromOffset(10, 7); bossHdr.BackgroundTransparency = 1
-    bossHdr.Font = Enum.Font.Code; bossHdr.Text = "LIVE BOSS STATUS"; bossHdr.TextColor3 = C.Cyan
-    bossHdr.TextSize = 10; bossHdr.TextXAlignment = Enum.TextXAlignment.Left
-
-    local bossInfoLbl = Instance.new("TextLabel", bossLiveCard)
-    bossInfoLbl.Size = UDim2.new(1, -20, 0, 26); bossInfoLbl.Position = UDim2.fromOffset(10, 24); bossInfoLbl.BackgroundTransparency = 1
-    bossInfoLbl.Font = Enum.Font.GothamMedium; bossInfoLbl.TextColor3 = C.Text; bossInfoLbl.TextSize = 11
-    bossInfoLbl.TextXAlignment = Enum.TextXAlignment.Left; bossInfoLbl.Text = "Boss: NEE  ·  Ballen over: 0  ·  HP: —"
-
-    -- ==========================================
     -- TAB 4: STATS & DEBUG
-    -- ==========================================
     local pageSystem = createTab("Stats & Debug", 0.75, 0.25)
-    local infoStrip = Instance.new("Frame", pageSystem)
-    infoStrip.Size = UDim2.new(1, -2, 0, 48); infoStrip.BackgroundColor3 = C.Panel; infoStrip.BorderSizePixel = 0; infoStrip.LayoutOrder = 1
+    local infoStrip = Instance.new("Frame", pageSystem); infoStrip.Size = UDim2.new(1, -2, 0, 48); infoStrip.BackgroundColor3 = C.Panel; infoStrip.BorderSizePixel = 0; infoStrip.LayoutOrder = 1
     addCorner(infoStrip, 9); addStroke(infoStrip, C.Border, 1)
-
-    local function mkInfoCell(parent, xScale, wScale, title)
-        local f = Instance.new("Frame", parent)
-        f.Size = UDim2.new(wScale, -8, 1, -12); f.Position = UDim2.new(xScale, 6, 0, 6); f.BackgroundTransparency = 1
-        local h = Instance.new("TextLabel", f)
-        h.Size = UDim2.new(1, 0, 0, 12); h.BackgroundTransparency = 1; h.Font = Enum.Font.Code
-        h.Text = title; h.TextColor3 = C.Muted; h.TextSize = 9; h.TextXAlignment = Enum.TextXAlignment.Left
-        local v = Instance.new("TextLabel", f)
-        v.Size = UDim2.new(1, 0, 0, 20); v.Position = UDim2.fromOffset(0, 13); v.BackgroundTransparency = 1
-        v.Font = Enum.Font.GothamBold; v.Text = "—"; v.TextColor3 = C.Text; v.TextSize = 12
-        v.TextXAlignment = Enum.TextXAlignment.Left; v.TextTruncate = Enum.TextTruncate.AtEnd
+    local function mkCell(xs, ws, ti)
+        local f = Instance.new("Frame", infoStrip); f.Size = UDim2.new(ws, -8, 1, -12); f.Position = UDim2.new(xs, 6, 0, 6); f.BackgroundTransparency = 1
+        local h = Instance.new("TextLabel", f); h.Size = UDim2.new(1, 0, 0, 12); h.BackgroundTransparency = 1; h.Font = Enum.Font.Code; h.Text = ti; h.TextColor3 = C.Muted; h.TextSize = 9; h.TextXAlignment = Enum.TextXAlignment.Left
+        local v = Instance.new("TextLabel", f); v.Size = UDim2.new(1, 0, 0, 20); v.Position = UDim2.fromOffset(0, 13); v.BackgroundTransparency = 1; v.Font = Enum.Font.GothamBold; v.Text = "—"; v.TextColor3 = C.Text; v.TextSize = 12; v.TextXAlignment = Enum.TextXAlignment.Left; v.TextTruncate = Enum.TextTruncate.AtEnd
         return v
     end
+    local statTimeVal = mkCell(0.00, 0.25, "SESSIEDUUR")
+    local statZoneVal = mkCell(0.25, 0.45, "TRAININGZONE")
+    local statInvVal  = mkCell(0.70, 0.30, "INVENTORY")
 
-    local statTimeVal = mkInfoCell(infoStrip, 0.00, 0.25, "SESSIEDUUR")
-    local statZoneVal = mkInfoCell(infoStrip, 0.25, 0.45, "BONUS TRAININGZONE")
-    local statInvVal  = mkInfoCell(infoStrip, 0.70, 0.30, "INVENTORY")
-
-    local gridHolder = Instance.new("Frame", pageSystem)
-    gridHolder.Size = UDim2.new(1, -2, 0, 112); gridHolder.BackgroundTransparency = 1; gridHolder.LayoutOrder = 2
-
-    local grid = Instance.new("UIGridLayout", gridHolder)
-    grid.CellSize = UDim2.new(0.25, -6, 0, 52); grid.CellPadding = UDim2.fromOffset(8, 8); grid.SortOrder = Enum.SortOrder.LayoutOrder
-
-    local function mkStatTile(label, accent, order)
-        local tile = Instance.new("Frame", gridHolder)
-        tile.BackgroundColor3 = C.Card; tile.BorderSizePixel = 0; tile.LayoutOrder = order
-        addCorner(tile, 8); addStroke(tile, C.Border, 1)
-        local h = Instance.new("TextLabel", tile)
-        h.Size = UDim2.new(1, -12, 0, 12); h.Position = UDim2.fromOffset(8, 5); h.BackgroundTransparency = 1
-        h.Font = Enum.Font.Code; h.Text = label; h.TextColor3 = C.Muted; h.TextSize = 9; h.TextXAlignment = Enum.TextXAlignment.Left
-        local v = Instance.new("TextLabel", tile)
-        v.Size = UDim2.new(1, -12, 0, 18); v.Position = UDim2.fromOffset(8, 18); v.BackgroundTransparency = 1
-        v.Font = Enum.Font.GothamBold; v.Text = "0"; v.TextColor3 = accent; v.TextSize = 14; v.TextXAlignment = Enum.TextXAlignment.Left
-        local sub = Instance.new("TextLabel", tile)
-        sub.Size = UDim2.new(1, -12, 0, 11); sub.Position = UDim2.fromOffset(8, 37); sub.BackgroundTransparency = 1
-        sub.Font = Enum.Font.Gotham; sub.Text = ""; sub.TextColor3 = C.Muted; sub.TextSize = 8; sub.TextXAlignment = Enum.TextXAlignment.Left
-        return v, sub
+    local gridHolder = Instance.new("Frame", pageSystem); gridHolder.Size = UDim2.new(1, -2, 0, 112); gridHolder.BackgroundTransparency = 1; gridHolder.LayoutOrder = 2
+    local grid = Instance.new("UIGridLayout", gridHolder); grid.CellSize = UDim2.new(0.25, -6, 0, 52); grid.CellPadding = UDim2.fromOffset(8, 8); grid.SortOrder = Enum.SortOrder.LayoutOrder
+    local function mkTile(lbl, acc, ord)
+        local t = Instance.new("Frame", gridHolder); t.BackgroundColor3 = C.Card; t.BorderSizePixel = 0; t.LayoutOrder = ord; addCorner(t, 8); addStroke(t, C.Border, 1)
+        local h = Instance.new("TextLabel", t); h.Size = UDim2.new(1, -12, 0, 12); h.Position = UDim2.fromOffset(8, 5); h.BackgroundTransparency = 1; h.Font = Enum.Font.Code; h.Text = lbl; h.TextColor3 = C.Muted; h.TextSize = 9; h.TextXAlignment = Enum.TextXAlignment.Left
+        local v = Instance.new("TextLabel", t); v.Size = UDim2.new(1, -12, 0, 18); v.Position = UDim2.fromOffset(8, 18); v.BackgroundTransparency = 1; v.Font = Enum.Font.GothamBold; v.Text = "0"; v.TextColor3 = acc; v.TextSize = 14; v.TextXAlignment = Enum.TextXAlignment.Left
+        local s = Instance.new("TextLabel", t); s.Size = UDim2.new(1, -12, 0, 11); s.Position = UDim2.fromOffset(8, 37); s.BackgroundTransparency = 1; s.Font = Enum.Font.Gotham; s.Text = ""; s.TextColor3 = C.Muted; s.TextSize = 8; s.TextXAlignment = Enum.TextXAlignment.Left
+        return v, s
     end
+    local stBlasts = mkTile("BLASTS", C.Cyan, 1)
+    local stRings = mkTile("RINGEN HIT", C.Mint, 2)
+    local stBoss, stBossSub = mkTile("BOSS BALLEN", C.Amber, 3)
+    local stOni, stOniSub = mkTile("ONI FRUIT", C.Amber, 4)
+    local stX2 = mkTile("2X CLAIMS", C.Mint, 5)
+    local stBooks = mkTile("BOEKEN GEKOCHT", C.Text, 6)
+    local stRewards = mkTile("REWARDS", C.Cyan, 7)
+    local stSkips = mkTile("CUTSCENES SKIP", C.Muted, 8)
 
-    local stBlasts     = mkStatTile("BLASTS", C.Cyan, 1)
-    local stRings      = mkStatTile("RINGEN HIT", C.Mint, 2)
-    local stBoss, stBossSub = mkStatTile("BOSS BALLEN", C.Amber, 3)
-    local stBossRuns   = mkStatTile("BOSS RUNS", C.Amber, 4)
-    local stX2         = mkStatTile("2X CLAIMS", C.Mint, 5)
-    local stBooks      = mkStatTile("BOEKEN GEKOCHT", C.Text, 6)
-    local stUpgrades   = mkStatTile("BASE UPGRADES", C.Cyan, 7)
-    local stSkips      = mkStatTile("CUTSCENES SKIP", C.Muted, 8)
+    mkToggle(pageSystem, "Disable 3D Render (AFK)", "Spaar GPU & stroom 's nachts op MuMu", "Disable3D", 3, function(on) pcall(function() RunService:Set3dRenderingEnabled(not on) end) end)
+    mkToggle(pageSystem, "Low-GFX (Game Native)", "Zet de ingebouwde LowGraphics aan én weer uit", "LowGFX", 4, function(on) applyLowGFX(on) end)
+    mkToggle(pageSystem, "Anti-AFK (Stil)", "Voorkomt 20-minuten idle kick", "AntiAFK", 5)
 
-    createToggleCard(pageSystem, "Disable 3D Render (AFK)", "Spaar GPU & stroom 's nachts op MuMu", "Disable3D", 3, function(on)
-        pcall(function() RunService:Set3dRenderingEnabled(not on) end)
-    end)
-    createToggleCard(pageSystem, "Low-GFX / Potato Mode", "Zet schaduwen & particles uit voor hogere FPS", "LowGFX", 4, function(on)
-        if on then applyLowGFX(true) end
-    end)
-    createToggleCard(pageSystem, "Anti-AFK (Stil)", "Voorkomt 20-minuten idle kick", "AntiAFK", 5)
-
-    createActionButton(pageSystem, "Copy Debug Rapport", C.BtnTeal, 6, function(btn)
-        local _, rCount, bp, req = canRebirthNow()
-        local sessR = math.max(0, rCount - State.startRebirths)
-        local reqStr = (req == -1) and "MAX" or fmtNum(req)
-        local invC = tostring(LocalPlayer:GetAttribute("InventoryCount") or 0)
-        local invM = tostring(LocalPlayer:GetAttribute("InventoryMax") or 0)
+    mkBtn(pageSystem, "Copy Debug Rapport", C.BtnTeal, 6, function(b)
+        local _, rC, bp, req = canRebirthNow()
         local bHp = tonumber(ReplicatedStorage:GetAttribute("BossHP")) or 0
         local bMax = tonumber(ReplicatedStorage:GetAttribute("BossMaxHP")) or 0
-        local bDmg = tonumber(LocalPlayer:GetAttribute("BossDamage")) or 0
         local lines = {
-            "=== MzD Hub v3.6 Rapport ===",
-            "User: " .. tostring(LocalPlayer.Name) .. " | Duur: " .. fmtTime(os.time() - State.startTime),
-            "Modus: " .. tostring(State.currentMode) .. " | BossActief: " .. tostring(isBossActive()) .. " | BossEvents: " .. tostring(State.bossEventsJoined),
-            "Rebirths: " .. tostring(rCount) .. " (+" .. tostring(sessR) .. ") | BP: " .. fmtNum(bp) .. "/" .. reqStr,
-            "Boek: " .. tostring(State.bestBook) .. " | Gekocht: " .. tostring(State.booksBought) .. " | 2x Claims: " .. tostring(State.x2Claims),
-            string.format("Wheel: %s | Spins: %d | Free: %d/%d | Timer: %s | Golden: %s | Sessie: %d",
-                State.wheelStatus, State.wheelSpins, State.wheelFreeHeld, State.wheelMaxFree,
-                fmtMmSs(State.wheelTimeLeft), tostring(State.wheelGoldenActive), State.wheelTotalSpins),
-            "Base MAX: " .. tostring(State.maxedCount) .. "/" .. tostring(State.placedCount) .. " (Cap " .. tostring(State.maxLvl) .. ") | Upgrades: " .. tostring(State.upgrades),
-            "TrainZone: " .. tostring(State.trainZoneStatus) .. " | Inventory: " .. invC .. "/" .. invM,
-            "Blasts: " .. tostring(State.totalBlasts) .. " | Ringen: " .. tostring(State.ringsHit) .. " | Skips: " .. tostring(State.chaseSkips),
-            string.format("BossRuns: %d | Ballen: %d (G:%d L:%d) | Dodges: %d | HP: %s/%s | Dmg: %s",
-                State.bossRuns, State.bossBallsHit, State.bossGroundHits, State.bossAirHits,
-                State.bossWallDodges, fmtNum(bHp), fmtNum(bMax), fmtNum(bDmg)),
-            "--- Slots ---",
-            State.slotLinesText,
+            "=== MzD Hub v3.7 Rapport ===",
+            string.format("User: %s | Duur: %s | Modus: %s", LocalPlayer.Name, fmtTime(os.time() - State.startTime), State.currentMode),
+            string.format("Rebirths: %d (+%d) | BP: %s/%s", rC, math.max(0, rC - State.startRebirths), fmtNum(bp), req == -1 and "MAX" or fmtNum(req)),
+            string.format("Events -> Boss:%s(%d) | Oni:%s(%d) | Candy:%s | Disco:%s | Bald:%s | Mod:%s",
+                tostring(isBossActive()), State.bossEventsJoined, tostring(isLuckyOniActive()), State.oniEventsJoined,
+                fmtMmSs(getAttrRemaining("CandyStormEnds")), fmtMmSs(getAttrRemaining("DiscoEnds")), fmtMmSs(getAttrRemaining("BaldEnds")),
+                tostring(modTracker.name or "Geen") .. (modTracker.mult > 0 and (" " .. modTracker.mult .. "x") or "")),
+            string.format("Oni -> Rolls: %d/25 | Progress: %d/10 | FruitHit: %d",
+                tonumber(LocalPlayer:GetAttribute("LuckyOniRolls")) or 0, tonumber(LocalPlayer:GetAttribute("LuckyOniProgress")) or 0, State.oniFruitsHit),
+            string.format("Wheel: %s | Spins:%d | Free:%d/%d | Timer:%s | Golden:%s | Sessie:%d",
+                State.wheelStatus, State.wheelSpins, State.wheelFreeHeld, State.wheelMaxFree, fmtMmSs(State.wheelTimeLeft), tostring(State.wheelGoldenActive), State.wheelTotalSpins),
+            string.format("Boek: %s | Gekocht:%d | X2:%d | Rewards:%d | Upgrades:%d | Base:%d/%d",
+                State.bestBook, State.booksBought, State.x2Claims, State.rewardsClaimed, State.upgrades, State.maxedCount, State.placedCount),
+            string.format("Blasts:%d | Ringen:%d | Skips:%d | BossRuns:%d | BossBallen:%d (G:%d L:%d D:%d) HP:%s/%s",
+                State.totalBlasts, State.ringsHit, State.chaseSkips, State.bossRuns, State.bossBallsHit, State.bossGroundHits, State.bossAirHits, State.bossWallDodges, fmtNum(bHp), fmtNum(bMax)),
+            "--- Slots ---", State.slotLinesText,
         }
-        if clip then
-            pcall(clip, table.concat(lines, "\n"))
-            btn.Text = "Rapport gekopieerd!"
-            task.delay(1.2, function() if btn and btn.Parent then btn.Text = "Copy Debug Rapport" end end)
-        end
+        if clip then pcall(clip, table.concat(lines, "\n")); b.Text = "Rapport gekopieerd!"; task.delay(1.2, function() if b and b.Parent then b.Text = "Copy Debug Rapport" end end) end
     end)
 
-    tabs["Train & Base"].BackgroundTransparency = 0
-    tabs["Train & Base"].BackgroundColor3 = C.BtnTeal
-    tabs["Train & Base"].TextColor3 = C.Cyan
-    pages["Train & Base"].Visible = true
+    tabs["Train & Base"].BackgroundTransparency = 0; tabs["Train & Base"].BackgroundColor3 = C.BtnTeal; tabs["Train & Base"].TextColor3 = C.Cyan; pages["Train & Base"].Visible = true
 
     UI = {
-        sg = sg, main = main,
-        modeDot = modeDot, modeLbl = modeLbl, modeStroke = modeStroke,
-        miniDot = miniDot, miniStroke = miniStroke,
-        kpiRbVal = kpiRbVal, kpiRbSub = kpiRbSub,
-        kpiBpVal = kpiBpVal, kpiBpBar = kpiBpBar,
-        kpiBaseVal = kpiBaseVal, kpiBaseBar = kpiBaseBar,
-        kpiBookVal = kpiBookVal, kpiBookSub = kpiBookSub,
-        eventHdr = eventHdr, eventInfoLbl = eventInfoLbl, eventCardStroke = eventCardStroke,
-        wheelHdr = wheelHdr, wheelInfoLbl = wheelInfoLbl, wheelCardStroke = wheelCardStroke,
-        slotsLbl = slotsLbl, bossInfoLbl = bossInfoLbl,
+        sg = sg, main = main, modeDot = modeDot, modeLbl = modeLbl, modeStroke = modeStroke, miniDot = miniDot, miniStroke = miniStroke,
+        kpiRbVal = kpiRbVal, kpiRbSub = kpiRbSub, kpiBpVal = kpiBpVal, kpiBpBar = kpiBpBar, kpiBaseVal = kpiBaseVal, kpiBaseBar = kpiBaseBar,
+        kpiBookVal = kpiBookVal, kpiBookSub = kpiBookSub, eventHdr = eventHdr, eventInfoLbl = eventInfoLbl, eventCardStroke = eventCardStroke,
+        wheelHdr = wheelHdr, wheelInfoLbl = wheelInfoLbl, wheelCardStroke = wheelCardStroke, slotsLbl = slotsLbl, bossInfoLbl = bossInfoLbl,
         pageTrain = pageTrain, pageEvents = pageEvents, pageBlast = pageBlast, pageSystem = pageSystem,
         statTimeVal = statTimeVal, statZoneVal = statZoneVal, statInvVal = statInvVal,
-        stBlasts = stBlasts, stRings = stRings,
-        stBoss = stBoss, stBossSub = stBossSub, stBossRuns = stBossRuns,
-        stX2 = stX2, stBooks = stBooks, stUpgrades = stUpgrades, stSkips = stSkips,
-        C = C,
+        stBlasts = stBlasts, stRings = stRings, stBoss = stBoss, stBossSub = stBossSub, stOni = stOni, stOniSub = stOniSub,
+        stX2 = stX2, stBooks = stBooks, stRewards = stRewards, stSkips = stSkips, C = C,
     }
 end
 
 -- ==========================================
--- 11. LIVE UI REFRESH LOOP
+-- 12. LIVE UI REFRESH LOOP
 -- ==========================================
 task.spawn(function()
-    local C = UI.C
-    local lastSlotsText = ""
-    local function setTextIfChanged(lbl, txt)
-        if lbl.Text ~= txt then lbl.Text = txt end
-    end
-    local function getModeColor(mode)
-        if mode == "BOSS EVENT" or mode == "BOSS RUN" or mode == "BOSS BLAST" then return C.Amber
-        elseif mode == "FAST-TP" or mode == "VERKOPEN" then return C.Mint
-        elseif mode == "TRAINING" or mode == "REBIRTH" then return C.Cyan
-        else return C.Muted end
+    local C = UI.C; local lastSlots = ""
+    local function setTxt(lbl, txt) if lbl.Text ~= txt then lbl.Text = txt end end
+    local function modeCol(m)
+        if m == "BOSS EVENT" or m == "BOSS RUN" or m == "BOSS BLAST" or m == "LUCKY ONI" then return C.Amber
+        elseif m == "CANDY STORM" or string.find(m, "X", 1, true) or m == "FAST-TP" or m == "VERKOPEN" then return C.Mint
+        elseif m == "TRAINING" or m == "REBIRTH" then return C.Cyan else return C.Muted end
     end
 
     while State.alive and UI.sg and UI.sg.Parent do
-        local mCol = getModeColor(State.currentMode)
-        if UI.miniDot.BackgroundColor3 ~= mCol then
-            UI.miniDot.BackgroundColor3 = mCol
-            UI.miniStroke.Color = mCol
-        end
+        local mc = modeCol(State.currentMode)
+        if UI.miniDot.BackgroundColor3 ~= mc then UI.miniDot.BackgroundColor3 = mc; UI.miniStroke.Color = mc end
 
         if UI.main.Visible then
-            UI.modeDot.BackgroundColor3 = mCol
-            setTextIfChanged(UI.modeLbl, State.currentMode)
-            UI.modeStroke.Color = (State.currentMode == "IDLE") and C.Border or mCol
+            UI.modeDot.BackgroundColor3 = mc; setTxt(UI.modeLbl, State.currentMode)
+            UI.modeStroke.Color = (State.currentMode == "IDLE") and C.Border or mc
 
             local _, rCur, bp, req = canRebirthNow()
-            local sessR = math.max(0, rCur - State.startRebirths)
-            local reqStr = (req == -1) and "MAX" or (req > 0 and fmtNum(req) or "?")
-            local bpRatio = (req == -1) and 1 or ((req > 0) and math.clamp(bp / req, 0, 1) or 0)
+            setTxt(UI.kpiRbVal, tostring(rCur))
+            setTxt(UI.kpiRbSub, string.format("+%d deze sessie", math.max(0, rCur - State.startRebirths)))
+            setTxt(UI.kpiBpVal, string.format("%s / %s", fmtNum(bp), req == -1 and "MAX" or (req > 0 and fmtNum(req) or "?")))
+            UI.kpiBpBar.Size = UDim2.new(req == -1 and 1 or (req > 0 and math.clamp(bp / req, 0, 1) or 0), 0, 1, 0)
 
-            setTextIfChanged(UI.kpiRbVal, tostring(rCur))
-            setTextIfChanged(UI.kpiRbSub, string.format("+%d deze sessie", sessR))
-            setTextIfChanged(UI.kpiBpVal, string.format("%s / %s", fmtNum(bp), reqStr))
-            UI.kpiBpBar.Size = UDim2.new(bpRatio, 0, 1, 0)
-
-            local baseRatio = (State.placedCount > 0) and math.clamp(State.maxedCount / State.placedCount, 0, 1) or 0
-            setTextIfChanged(UI.kpiBaseVal, string.format("%d / %d", State.maxedCount, State.placedCount))
             local allMax = (State.placedCount > 0 and State.maxedCount >= State.placedCount)
-            UI.kpiBaseVal.TextColor3 = allMax and C.Mint or C.Cyan
-            UI.kpiBaseBar.BackgroundColor3 = allMax and C.Mint or C.Cyan
-            UI.kpiBaseBar.Size = UDim2.new(baseRatio, 0, 1, 0)
-
-            setTextIfChanged(UI.kpiBookVal, State.bestBook)
-            setTextIfChanged(UI.kpiBookSub, string.format("%d× bonus · %d gekocht", State.x2Claims, State.booksBought))
+            setTxt(UI.kpiBaseVal, string.format("%d / %d", State.maxedCount, State.placedCount))
+            UI.kpiBaseVal.TextColor3 = allMax and C.Mint or C.Cyan; UI.kpiBaseBar.BackgroundColor3 = allMax and C.Mint or C.Cyan
+            UI.kpiBaseBar.Size = UDim2.new(State.placedCount > 0 and math.clamp(State.maxedCount / State.placedCount, 0, 1) or 0, 0, 1, 0)
+            setTxt(UI.kpiBookVal, State.bestBook)
+            setTxt(UI.kpiBookSub, string.format("%d× bonus · %d gekocht", State.x2Claims, State.booksBought))
 
             if UI.pageTrain.Visible then
-                if lastSlotsText ~= State.slotLinesText then
-                    lastSlotsText = State.slotLinesText
-                    UI.slotsLbl.Text = State.slotLinesText
-                end
+                if lastSlots ~= State.slotLinesText then lastSlots = State.slotLinesText; UI.slotsLbl.Text = State.slotLinesText end
             elseif UI.pageEvents.Visible then
-                local bActive = isBossActive()
-                local gActive = State.wheelGoldenActive
-                local bHp = tonumber(ReplicatedStorage:GetAttribute("BossHP")) or 0
-                local bMax = tonumber(ReplicatedStorage:GetAttribute("BossMaxHP")) or 0
-                local bossStateTxt = bActive
-                    and ("ACTIEF (" .. ((bMax > 0) and (fmtNum(bHp) .. "/" .. fmtNum(bMax)) or "Farmen!") .. ")")
-                    or ("Wachten (events: " .. tostring(State.bossEventsJoined) .. ")")
+                local evNow = getActiveEventReason()
+                local bAct, oAct, gAct = isBossActive(), isLuckyOniActive(), State.wheelGoldenActive
+                local dRem, bdRem, cRem = getAttrRemaining("DiscoEnds"), getAttrRemaining("BaldEnds"), getAttrRemaining("CandyStormEnds")
+                local modRem = (modTracker.endsAt > getServerNow()) and (modTracker.endsAt - getServerNow()) or 0
+                local oRolls = tonumber(LocalPlayer:GetAttribute("LuckyOniRolls")) or 0
+                local oProg = tonumber(LocalPlayer:GetAttribute("LuckyOniProgress")) or 0
+                local boostTxt = (bdRem > 0 and ("BALD 3x (" .. fmtMmSs(bdRem) .. ")")) or (dRem > 0 and ("DISCO 3x (" .. fmtMmSs(dRem) .. ")")) or "Geen"
+                local modTxt = (modTracker.name and modRem > 0) and (modTracker.name .. " " .. modTracker.mult .. "x (" .. fmtMmSs(modRem) .. ")") or "Geen"
 
-                UI.eventCardStroke.Color = bActive and C.Amber or (gActive and C.Mint or C.Border)
-                UI.eventHdr.TextColor3 = bActive and C.Amber or C.Cyan
-                setTextIfChanged(UI.eventHdr, bActive and "ACTIEF EVENT: BOSS FARM (BOOK GEPAUZEERD)" or "EVENT PRIORITEIT  ·  Stand-by (Book Train actief)")
-                setTextIfChanged(UI.eventInfoLbl, string.format(
-                    "1. Boss Event: %s\n2. Golden Wheel: %s (Spins: %d)\n3. Bonus Zone: %s   ·   4. LuckyOni: %s",
-                    bossStateTxt,
-                    gActive and "ACTIEF (3x!)" or ("Nee (" .. fmtMmSs(State.wheelTimeLeft) .. ")"),
-                    State.wheelSpins,
-                    State.trainZoneStatus,
-                    Rem.LuckyOni and "Remote gereed (nog mappen)" or "Inactief"
+                UI.eventCardStroke.Color = evNow and C.Amber or (gAct and C.Mint or C.Border)
+                UI.eventHdr.TextColor3 = evNow and C.Amber or C.Cyan
+                setTxt(UI.eventHdr, evNow and ("ACTIEF: " .. evNow .. " (BOOK GEPAUZEERD)") or "EVENT PRIORITEIT  ·  Stand-by (Book Train actief)")
+                setTxt(UI.eventInfoLbl, string.format(
+                    "1. Boss: %s  ·  2. Oni: %s (R:%d/25 P:%d/10)\n3. Mod: %s  ·  Candy: %s\nBoosts: %s  ·  Zone: %s",
+                    bAct and "ACTIEF" or "Nee", oAct and "ACTIEF" or "Nee", oRolls, oProg,
+                    modTxt, cRem > 0 and fmtMmSs(cRem) or "Nee", boostTxt, State.trainZoneStatus
                 ))
-
-                setTextIfChanged(UI.wheelHdr, string.format("WHEEL STATUS  ·  %s  (Gedraaid: %d)", State.wheelStatus, State.wheelTotalSpins))
-                UI.wheelHdr.TextColor3 = gActive and C.Amber or C.Cyan
-                UI.wheelCardStroke.Color = gActive and C.Amber or C.Border
-                setTextIfChanged(UI.wheelInfoLbl, string.format(
-                    "Spins: %d  ·  Free: %d/%d  ·  Volgende: %s  ·  Golden: %s",
-                    State.wheelSpins,
-                    State.wheelFreeHeld,
-                    State.wheelMaxFree,
-                    fmtMmSs(State.wheelTimeLeft),
-                    gActive and "ACTIEF" or "Nee"
-                ))
+                setTxt(UI.wheelHdr, string.format("WHEEL STATUS  ·  %s  (Gedraaid: %d)", State.wheelStatus, State.wheelTotalSpins))
+                UI.wheelHdr.TextColor3 = gAct and C.Amber or C.Cyan; UI.wheelCardStroke.Color = gAct and C.Amber or C.Border
+                setTxt(UI.wheelInfoLbl, string.format("Spins: %d  ·  Free: %d/%d  ·  Volgende: %s  ·  Golden: %s",
+                    State.wheelSpins, State.wheelFreeHeld, State.wheelMaxFree, fmtMmSs(State.wheelTimeLeft), gAct and "ACTIEF" or "Nee"))
             elseif UI.pageBlast.Visible then
-                local bActive = isBossActive()
-                local bHp = tonumber(ReplicatedStorage:GetAttribute("BossHP")) or 0
-                local bMax = tonumber(ReplicatedStorage:GetAttribute("BossMaxHP")) or 0
-                local hpTxt = (bMax > 0) and (fmtNum(bHp) .. "/" .. fmtNum(bMax)) or "—"
-                setTextIfChanged(UI.bossInfoLbl, string.format(
-                    "Boss: %s  ·  Ballen over: %d  ·  Dodges: %d\nHP: %s  ·  Modus: %s",
-                    bActive and "ACTIEF" or "Nee",
-                    countGroundBallsLeft(),
-                    State.bossWallDodges,
-                    hpTxt,
-                    (cfg.BossBallMagnet and bActive) and "Ball Sweep + Wall Avoid" or "Snelle Fast-TP"
+                local bAct = isBossActive()
+                local bHp, bMax = tonumber(ReplicatedStorage:GetAttribute("BossHP")) or 0, tonumber(ReplicatedStorage:GetAttribute("BossMaxHP")) or 0
+                setTxt(UI.bossInfoLbl, string.format(
+                    "Boss: %s  ·  Grond: %d  ·  Lucht/Oni: %d  ·  Dodges: %d\nHP: %s  ·  Oni Rolls: %d/25",
+                    bAct and "ACTIEF" or "Nee", countGroundBallsLeft(), countAirTargetsLeft(), State.bossWallDodges,
+                    (bMax > 0) and (fmtNum(bHp) .. "/" .. fmtNum(bMax)) or "—", tonumber(LocalPlayer:GetAttribute("LuckyOniRolls")) or 0
                 ))
             elseif UI.pageSystem.Visible then
-                local invC = tonumber(LocalPlayer:GetAttribute("InventoryCount")) or 0
-                local invM = tonumber(LocalPlayer:GetAttribute("InventoryMax")) or 0
-                setTextIfChanged(UI.statTimeVal, fmtTime(os.time() - State.startTime))
-                setTextIfChanged(UI.statZoneVal, State.trainZoneStatus)
-                if invM > 0 and invC >= invM then
-                    setTextIfChanged(UI.statInvVal, string.format("%d / %d (VOL)", invC, invM))
-                    UI.statInvVal.TextColor3 = C.Amber
-                else
-                    setTextIfChanged(UI.statInvVal, string.format("%d / %d", invC, invM))
-                    UI.statInvVal.TextColor3 = C.Text
-                end
-
-                setTextIfChanged(UI.stBlasts, tostring(State.totalBlasts))
-                setTextIfChanged(UI.stRings, tostring(State.ringsHit))
-                setTextIfChanged(UI.stBoss, tostring(State.bossBallsHit))
-                setTextIfChanged(UI.stBossSub, string.format("G:%d · L:%d · D:%d", State.bossGroundHits, State.bossAirHits, State.bossWallDodges))
-                setTextIfChanged(UI.stBossRuns, tostring(State.bossRuns))
-                setTextIfChanged(UI.stX2, tostring(State.x2Claims))
-                setTextIfChanged(UI.stBooks, tostring(State.booksBought))
-                setTextIfChanged(UI.stUpgrades, tostring(State.upgrades))
-                setTextIfChanged(UI.stSkips, tostring(State.chaseSkips))
+                local invC, invM = tonumber(LocalPlayer:GetAttribute("InventoryCount")) or 0, tonumber(LocalPlayer:GetAttribute("InventoryMax")) or 0
+                setTxt(UI.statTimeVal, fmtTime(os.time() - State.startTime))
+                setTxt(UI.statZoneVal, State.trainZoneStatus)
+                if invM > 0 and invC >= invM then setTxt(UI.statInvVal, string.format("%d / %d (VOL)", invC, invM)); UI.statInvVal.TextColor3 = C.Amber
+                else setTxt(UI.statInvVal, string.format("%d / %d", invC, invM)); UI.statInvVal.TextColor3 = C.Text end
+                setTxt(UI.stBlasts, tostring(State.totalBlasts)); setTxt(UI.stRings, tostring(State.ringsHit))
+                setTxt(UI.stBoss, tostring(State.bossBallsHit)); setTxt(UI.stBossSub, string.format("G:%d · D:%d", State.bossGroundHits, State.bossWallDodges))
+                setTxt(UI.stOni, tostring(State.oniFruitsHit)); setTxt(UI.stOniSub, string.format("Rolls: %d/25", tonumber(LocalPlayer:GetAttribute("LuckyOniRolls")) or 0))
+                setTxt(UI.stX2, tostring(State.x2Claims)); setTxt(UI.stBooks, tostring(State.booksBought))
+                setTxt(UI.stRewards, tostring(State.rewardsClaimed)); setTxt(UI.stSkips, tostring(State.chaseSkips))
             end
         end
         task.wait(TUNING.UiRefreshInterval)
