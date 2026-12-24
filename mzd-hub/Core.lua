@@ -31,7 +31,7 @@ return function(ctx)
         for _, cleanupKey in ipairs({
             "MzDHub_Cleanup", "MzD_RingTest_Cleanup", "MzD_BossBall_Cleanup",
             "MzD_Upgrade_Cleanup", "MzD_TrainZone_Cleanup", "MzD_BallSpy_Cleanup",
-            "MzD_Wheel_Cleanup", "MzD_OniSpy_Cleanup",
+            "MzD_Wheel_Cleanup", "MzD_OniSpy_Cleanup", "MzD_BossSpeedFix_Cleanup",
         }) do
             if type(getgenv()[cleanupKey]) == "function" then
                 pcall(getgenv()[cleanupKey], false)
@@ -87,18 +87,21 @@ return function(ctx)
     local TUNING = {
         -- Boss Ball Sweep, Wall-Avoid & Pacing (BossEventConfig)
         BossBallDetectRange = 54,
-        BossBallMaxStep = 22,
-        BossBallStepInterval = 0.08,
-        BossBallTouchRadius = 8.5,      -- RunCollect.Radius = 10
-        BossBallVisitedCooldown = 1.6,
-        BossBallBackTolerance = 3.0,
-        BossBallMaxHeightDiff = 22,     -- RunCollect.Height = 12 + Lift = 5
-        BossRunTimeout = 16,
-        BossRunCooldown = 1.8,
-        BossRunTick = 0.08,
-        BossMoveToRefresh = 0.25,
-        BossNudgeStep = 5.5,
-        BossNudgeInterval = 0.12,
+        BossBallMaxStep = 14,
+        BossBallStepInterval = 0.05,
+        BossBallTouchRadius = 9.5,      -- RunCollect.Radius = 10
+        BossBallVisitedCooldown = 1.2,
+        BossBallBackTolerance = 1.5,
+        BossBallMaxHeightDiff = 30,     -- RunCollect.Height = 12 + Lift = 5
+        BossRunTimeout = 18,
+        BossRunCooldown = 1.5,
+        BossRunTick = 0.05,
+        BossMoveToRefresh = 0.18,
+        BossNudgeStep = 14,
+        BossNudgeInterval = 0.05,
+        BossTargetWS = 100,             -- Override voor game WalkSpeed=40
+        BossHoverOffset = 5,            -- Boven Stampede (HitHeight=3, ClearHeight=2.5)
+        BossLaneHalfWidth = 14,         -- Binnen SideFlames (Width=26)
         BossWallRayDist = 18,
         BossStuckJumpSec = 0.22,
         BossStuckAbortSec = 2.0,
@@ -145,7 +148,7 @@ return function(ctx)
         if type(getgenv().MzD) ~= "table" then
             getgenv().MzD = {}
         end
-        getgenv().MzD_Version = 16
+        getgenv().MzD_Version = 17
         for k, v in pairs(defaultCfg) do
             if getgenv().MzD[k] == nil then
                 getgenv().MzD[k] = v
