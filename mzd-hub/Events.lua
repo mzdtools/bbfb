@@ -1,7 +1,7 @@
 -- =====================================================================
 --  MzD Hub v3.7 | Events.lua
---  Boss, Lucky Oni & Modifier event tracking, shared wall-avoid raycasts
---  and unified ground-ball target selection.
+--  Boss, Lucky Oni & Modifier event tracking, hazard-aware raycasts,
+--  trackDir calculation and forward-only ground-ball target selection.
 -- =====================================================================
 return function(ctx)
     local ReplicatedStorage = ctx.ReplicatedStorage
@@ -19,6 +19,7 @@ return function(ctx)
     local logDiag = ctx.logDiag
     local safeCall = ctx.safeCall
     local getRayParams = ctx.getRayParams
+    local getOverlapParams = ctx.getOverlapParams
     local isPosInBlastZone = ctx.isPosInBlastZone
     local isPlayerInBlastZone = ctx.isPlayerInBlastZone
     local getServerNow = ctx.getServerNow
@@ -26,7 +27,15 @@ return function(ctx)
     local isLuckyOniActive = ctx.isLuckyOniActive
     local getActiveEventReason = ctx.getActiveEventReason
 
-    local bossGround = { runId = nil, balls = {}, active = false, preferredDir = nil, lastStepTick = 0 }
+    local bossGround = {
+        runId = nil,
+        balls = {},
+        active = false,
+        preferredDir = nil,
+        trackOrigin = nil,
+        trackDir = nil,
+        lastStepTick = 0,
+    }
     local bossAir = { balls = {} }
     local oniAir = { fruits = {} }
     local lastRemoteMod = { name = nil, mult = 0, endsAt = 0 }
@@ -49,6 +58,8 @@ return function(ctx)
         bossGround.runId = nil
         bossGround.active = false
         bossGround.preferredDir = nil
+        bossGround.trackOrigin = nil
+        bossGround.trackDir = nil
     end
 
     onCleanup(function()
@@ -92,42 +103,118 @@ return function(ctx)
         end
     end
 
+    local function isHazardName(ln)
+        if string.find(ln, "bossprop", 1, true)
+            or string.find(ln, "pickup", 1, true)
+            or string.find(ln, "collect", 1, true)
+            or string.find(ln, "floor", 1, true)
+            or string.find(ln, "ground", 1, true)
+            or string.find(ln, "road", 1, true)
+            or string.find(ln, "track", 1, true)
+            or string.find(ln, "ramp", 1, true)
+            or string.find(ln, "zone", 1, true)
+            or string.find(ln, "baseplate", 1, true) then
+            return false
+        end
+        return string.find(ln, "lava", 1, true)
+            or string.find(ln, "flame", 1, true)
+            or string.find(ln, "fire", 1, true)
+            or string.find(ln, "hazard", 1, true)
+            or string.find(ln, "stampede", 1, true)
+            or string.find(ln, "kill", 1, true)
+            or string.find(ln, "wall", 1, true)
+    end
+
     local function isBlockingWallHit(hit)
         if not (hit and hit.Instance) then return false end
         local ln = string.lower(hit.Instance.Name)
-        if string.find(ln, "bossprop", 1, true) or string.find(ln, "pickup", 1, true) then return false end
-        if string.find(ln, "lava", 1, true) or string.find(ln, "wall", 1, true) then return true end
-        return hit.Instance.CanCollide and hit.Normal.Y < 0.55
+        if isHazardName(ln) then return true end
+        if not hit.Instance.CanCollide then return false end
+        if string.find(ln, "bossprop", 1, true) or string.find(ln, "pickup", 1, true) or string.find(ln, "ring", 1, true) then
+            return false
+        end
+        return hit.Normal.Y < 0.35
     end
 
     local function rayCheckWall(origin, flatDir, dist, char)
         local params = getRayParams(char)
-        local hit = Workspace:Raycast(origin + Vector3.new(0, 1.5, 0), flatDir * dist, params)
+        local hit = Workspace:Raycast(origin + Vector3.new(0, 1.2, 0), flatDir * dist, params)
         if isBlockingWallHit(hit) then return hit end
-        local lowHit = Workspace:Raycast(origin - Vector3.new(0, 1.0, 0), flatDir * (dist * 0.8), params)
+        local lowHit = Workspace:Raycast(origin + Vector3.new(0, 0.25, 0), flatDir * dist, params)
         if isBlockingWallHit(lowHit) then return lowHit end
+
+        local dest = origin + flatDir * math.max(4, dist - 2)
+        local oParams = getOverlapParams(char)
+        local ok, parts = pcall(Workspace.GetPartBoundsInRadius, Workspace, dest, 4.0, oParams)
+        if ok and parts then
+            for _, p in ipairs(parts) do
+                if p and isHazardName(string.lower(p.Name)) then
+                    return { Instance = p, Normal = Vector3.new(0, 0, 1) }
+                end
+            end
+        end
+        return nil
+    end
+
+    local function computeTrackDir(hrpPos)
+        local sumX, sumZ, cnt = 0, 0, 0
+        for _, b in pairs(bossGround.balls) do
+            if not b.hit then
+                local dx, dz = b.pos.X - hrpPos.X, b.pos.Z - hrpPos.Z
+                if (dx * dx + dz * dz) > 64 then
+                    sumX += dx
+                    sumZ += dz
+                    cnt += 1
+                end
+            end
+        end
+        if cnt > 0 then
+            local v = Vector3.new(sumX, 0, sumZ)
+            if v.Magnitude > 1 then
+                bossGround.trackOrigin = hrpPos
+                bossGround.trackDir = v.Unit
+                return bossGround.trackDir
+            end
+        end
         return nil
     end
 
     local function findAvoidDir(origin, desiredFlatDir, dist, char)
-        if not rayCheckWall(origin, desiredFlatDir, dist, char) then return desiredFlatDir, false, false end
+        local trackDir = bossGround.trackDir or desiredFlatDir
+        local rightVec = trackDir:Cross(Vector3.new(0, 1, 0)).Unit
+        if not rayCheckWall(origin, desiredFlatDir, dist, char) then
+            return desiredFlatDir, false, false
+        end
         local bestDir, bestScore = nil, -math.huge
-        for _, deg in ipairs({ 35, -35, 60, -60, 85, -85 }) do
+        for _, deg in ipairs({ 25, -25, 45, -45, 65, -65, 75, -75 }) do
             local rad = math.rad(deg)
             local cs, sn = math.cos(rad), math.sin(rad)
-            local cand = Vector3.new(desiredFlatDir.X * cs - desiredFlatDir.Z * sn, 0, desiredFlatDir.X * sn + desiredFlatDir.Z * cs).Unit
-            if not rayCheckWall(origin, cand, dist + 2, char) then
-                local sc = cand:Dot(desiredFlatDir)
+            local cand = Vector3.new(
+                desiredFlatDir.X * cs - desiredFlatDir.Z * sn,
+                0,
+                desiredFlatDir.X * sn + desiredFlatDir.Z * cs
+            ).Unit
+            if cand:Dot(trackDir) >= 0.15 and not rayCheckWall(origin, cand, dist + 2, char) then
+                local sidePen = 0
+                if bossGround.trackOrigin then
+                    local candDest = origin + cand * dist
+                    local sideOff = math.abs((candDest - bossGround.trackOrigin):Dot(rightVec))
+                    local halfW = TUNING.BossLaneHalfWidth or 14
+                    if sideOff > halfW then sidePen = (sideOff - halfW) * 0.25 end
+                end
+                local sc = cand:Dot(trackDir) - sidePen
                 if sc > bestScore then bestScore = sc; bestDir = cand end
             end
         end
         if bestDir then return bestDir, true, false end
-        return desiredFlatDir, true, true
+        return trackDir, true, true
     end
 
     local function pickNextGroundBall(myPos, maxRange, forwardDir)
         local now = os.clock()
-        local bestBall, bestDist = nil, maxRange or math.huge
+        local fDir = forwardDir or bossGround.trackDir
+        local rightVec = fDir and fDir:Cross(Vector3.new(0, 1, 0)).Unit or nil
+        local bestBall, bestScore, bestDist = nil, math.huge, maxRange or math.huge
         for _, b in pairs(bossGround.balls) do
             if not b.hit and not (b.visitedAt and (now - b.visitedAt) < TUNING.BossBallVisitedCooldown) then
                 local delta = b.pos - myPos
@@ -136,9 +223,17 @@ return function(ctx)
                     local dist = flat.Magnitude
                     if dist <= TUNING.BossBallTouchRadius then
                         b.visitedAt = now
-                    elseif dist < bestDist and (not forwardDir or flat:Dot(forwardDir) >= -TUNING.BossBallBackTolerance) then
-                        bestDist = dist
-                        bestBall = b
+                    elseif dist < (maxRange or math.huge) then
+                        local fwdDist = fDir and flat:Dot(fDir) or dist
+                        if not fDir or fwdDist >= -TUNING.BossBallBackTolerance then
+                            local sideOff = rightVec and math.abs(flat:Dot(rightVec)) or 0
+                            local score = fDir and (math.max(0, fwdDist) + sideOff * 0.55) or dist
+                            if score < bestScore then
+                                bestScore = score
+                                bestDist = dist
+                                bestBall = b
+                            end
+                        end
                     end
                 end
             end
@@ -149,6 +244,7 @@ return function(ctx)
     local function stepBossGroundMagnet()
         if not bossGround.active then return end
         if not (cfg.BossBallMagnet and cfg.BossStepAssist) then return end
+        -- Yield completely to runBackCollectingBossBalls (wall-avoid + slope Y-correction)
         if State.bossRunActive or State.blastInFlight then return end
         if not isBossActive() then return end
 
@@ -160,7 +256,7 @@ return function(ctx)
         if not hrp then return end
 
         local myPos = hrp.Position
-        local runDir = bossGround.preferredDir
+        local runDir = bossGround.trackDir or computeTrackDir(myPos) or bossGround.preferredDir
         if not runDir or runDir.Magnitude < 0.01 then
             local vel = hrp.AssemblyLinearVelocity
             local flatVel = Vector3.new(vel.X, 0, vel.Z)
@@ -203,6 +299,8 @@ return function(ctx)
                 end
             end
             bossGround.active = (count > 0)
+            local hrp = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
+            if hrp and count > 0 then computeTrackDir(hrp.Position) end
         end, "Events.ChasePropsSpawn")
     end
     if Rem.ChasePropsHit and Rem.ChasePropsHit:IsA("RemoteEvent") then
@@ -713,4 +811,5 @@ return function(ctx)
     ctx.rayCheckWall = rayCheckWall
     ctx.findAvoidDir = findAvoidDir
     ctx.pickNextGroundBall = pickNextGroundBall
+    ctx.computeTrackDir = computeTrackDir
 end
