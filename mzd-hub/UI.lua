@@ -310,7 +310,7 @@ return function(ctx)
 
         mkToggle(pageEvents, "1. Auto Farm Boss Event", "Pauzeert Book Train -> Boss blast & ballen -> Hervat", "AutoBossEvent", 2, function(on) if on then local r = getActiveEventReason(); if r then engageEventMode(r) end end end)
         mkToggle(pageEvents, "2. Auto Farm Lucky Oni Event", "Stopt Book Train -> Vangt fruit in vlucht (10 = 1 Roll)", "AutoOniEvent", 3, function(on) if on then local r = getActiveEventReason(); if r then engageEventMode(r) end end end)
-        mkToggle(pageEvents, "Auto Roll Lucky Oni (Optioneel)", "Roept Oni.Roll aan zodra Rolls > 0 (args ongecheckt)", "AutoOniRoll", 4)
+        mkToggle(pageEvents, "Auto Roll Lucky Oni", "Roept Roll:InvokeServer() + Done (Jackpot) direct aan", "AutoOniRoll", 4)
         mkToggle(pageEvents, "3. Auto Blast Modifier Events (" .. tostring(tonumber(cfg.ModifierMinMult) or 7) .. "x+)", "Lava 8x · Electric 7.5x · Hacker 7x · Taco 7x", "AutoModifierEvents", 5)
         mkToggle(pageEvents, "4. Auto Candy Storm Event", "Vangt snoep tijdens vlucht zodra CandyStorm actief is", "AutoCandyStorm", 6)
         mkToggle(pageEvents, "Terug naar base/trainingsplek na Event", "Zet je na afloop terug op je vorige plek (fallback: base)", "ReturnAfterEvent", 7)

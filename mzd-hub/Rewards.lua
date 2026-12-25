@@ -1,7 +1,8 @@
 -- =====================================================================
---  MzD Hub v3.7 | Rewards.lua
---  Auto Wheel Spin, Playtime/Daily rewards, optional Oni Roll,
---  Silent Anti-AFK (with proper connection restore) & Watchdog.
+--  MzD Hub v3.8 | Rewards.lua
+--  Auto Wheel Spin (Golden + 10/10 cap), Playtime/Daily Rewards,
+--  Exact Lucky Oni Auto-Roll (InvokeServer + Jackpot Done),
+--  Silent Anti-AFK & Watchdog.
 -- =====================================================================
 return function(ctx)
     local ReplicatedStorage = ctx.ReplicatedStorage
@@ -54,14 +55,9 @@ return function(ctx)
             wheelNextAt = tl and (os.clock() + math.max(0, tl)) or nil
             State.wheelSpinning = (s.spinning == true)
             if awaitingSpin and isWheelDenied(s.denied) then
-                spinDone = true
-                spinSucceeded = false
-                awaitingSpin = false
-                spinSawActive = false
+                spinDone = true; spinSucceeded = false; awaitingSpin = false; spinSawActive = false
                 State.wheelStatus = "Spin geweigerd (" .. tostring(s.denied) .. ")"
-                if logDiag then
-                    logDiag("WARN", "Wheel", "Spin denied: " .. tostring(s.denied))
-                end
+                if logDiag then logDiag("WARN", "Wheel", "Spin denied: " .. tostring(s.denied)) end
             end
         end
 
@@ -75,26 +71,15 @@ return function(ctx)
         local function doOneFastSpin()
             if not Rem.WheelRequestSpin then return false end
             spinsBeforeSpin = tonumber(State.wheelSpins) or 0
-            spinDone = false
-            spinSucceeded = false
-            spinSawActive = false
-            awaitingSpin = true
-            lastDuration = 1.5
+            spinDone = false; spinSucceeded = false; spinSawActive = false; awaitingSpin = true; lastDuration = 1.5
             local fired = safeCall("Wheel.RequestSpin", function() Rem.WheelRequestSpin:FireServer(true) end)
-            if not fired then
-                awaitingSpin = false
-                spinSawActive = false
-                return false
-            end
+            if not fired then awaitingSpin = false; spinSawActive = false; return false end
             local t0 = os.clock()
             while State.alive and not spinDone and (os.clock() - t0) < math.max(TUNING.WheelSpinTimeoutBase, lastDuration + 2.5) do
                 task.wait(0.1)
             end
-            awaitingSpin = false
-            spinSawActive = false
-            if spinSucceeded then
-                State.wheelTotalSpins += 1
-            end
+            awaitingSpin = false; spinSawActive = false
+            if spinSucceeded then State.wheelTotalSpins += 1 end
             task.wait(0.2)
             return spinSucceeded
         end
@@ -103,15 +88,11 @@ return function(ctx)
             bind(Rem.WheelUpdated.OnClientEvent, function(s)
                 applyWheelState(s)
                 if type(s) == "table" and awaitingSpin and not isWheelDenied(s.denied) then
-                    if s.spinning == true then
-                        spinSawActive = true
+                    if s.spinning == true then spinSawActive = true
                     elseif s.spinning == false then
                         local curSpins = tonumber(s.spins)
                         if spinSawActive or (curSpins ~= nil and curSpins < spinsBeforeSpin) then
-                            spinDone = true
-                            spinSucceeded = true
-                            awaitingSpin = false
-                            spinSawActive = false
+                            spinDone = true; spinSucceeded = true; awaitingSpin = false; spinSawActive = false
                         end
                     end
                 end
@@ -124,9 +105,10 @@ return function(ctx)
             end, "Wheel.SpinResult")
         end
         if Rem.WheelSpinGranted and Rem.WheelSpinGranted:IsA("RemoteEvent") then
-            bind(Rem.WheelSpinGranted.OnClientEvent, function()
-                -- Sluit awaitingSpin hier niet af: deze remote kan vuren bij het krijgen van een gratis spin.
-                if not awaitingSpin and Rem.GetWheelState then
+            bind(Rem.WheelSpinGranted.OnClientEvent, function(data)
+                if awaitingSpin and type(data) == "table" and data.reward ~= nil then
+                    spinDone = true; spinSucceeded = true; awaitingSpin = false; spinSawActive = false
+                elseif not awaitingSpin and Rem.GetWheelState then
                     task.spawn(syncWheelState)
                 end
             end, "Wheel.SpinGranted")
@@ -140,15 +122,12 @@ return function(ctx)
         task.spawn(function()
             while State.alive do
                 local ok, err = pcall(function()
-                    local golden = checkGoldenActive()
-                    State.wheelGoldenActive = golden
+                    local golden = checkGoldenActive(); State.wheelGoldenActive = golden
                     if Rem.WheelRequestSpin and Rem.GetWheelState then
                         if cfg.AutoWheel and (os.clock() - lastSyncTick) >= TUNING.WheelSyncInterval then
                             syncWheelState()
                         end
-                        if wheelNextAt then
-                            State.wheelTimeLeft = math.max(0, wheelNextAt - os.clock())
-                        end
+                        if wheelNextAt then State.wheelTimeLeft = math.max(0, wheelNextAt - os.clock()) end
                         if cfg.AutoWheel then
                             local curSpins = tonumber(State.wheelSpins) or 0
                             local freeHeld = tonumber(State.wheelFreeHeld) or 0
@@ -161,62 +140,45 @@ return function(ctx)
                                         local okSpin = doOneFastSpin()
                                         syncWheelState()
                                         if not okSpin then task.wait(1.0) end
-                                    else
-                                        task.wait(0.15)
-                                    end
+                                    else task.wait(0.15) end
                                 end
                             elseif (not cfg.WheelSaveForGolden) and curSpins > 0 and not State.wheelSpinning then
                                 State.wheelStatus = "Direct draaien"
-                                doOneFastSpin()
-                                syncWheelState()
+                                doOneFastSpin(); syncWheelState()
                             elseif cfg.WheelSaveForGolden and (not golden) and curSpins > 0 and not State.wheelSpinning then
                                 local atCap = (maxFree > 0 and freeHeld >= maxFree)
                                     or (maxFree > 0 and freeHeld >= (maxFree - 1) and tl ~= nil and tl <= TUNING.WheelCapWarnSec)
-                                if atCap then
-                                    State.wheelStatus = "Cap-protect (1 spin)"
-                                    doOneFastSpin()
-                                    syncWheelState()
-                                else
-                                    State.wheelStatus = "Sparen voor Golden"
-                                end
+                                if atCap then State.wheelStatus = "Cap-protect (1 spin)"; doOneFastSpin(); syncWheelState()
+                                else State.wheelStatus = "Sparen voor Golden" end
                             else
                                 State.wheelStatus = golden and "Golden actief (0 spins)" or (cfg.WheelSaveForGolden and "Sparen voor Golden" or "Wachten op spin")
                             end
-                        else
-                            State.wheelStatus = "Uit"
-                        end
-                    else
-                        State.wheelStatus = "Geen Wheel remotes"
-                    end
+                        else State.wheelStatus = "Uit" end
+                    else State.wheelStatus = "Geen Wheel remotes" end
                 end)
-                if not ok and logDiag then
-                    logDiag("ERR", "Wheel.Loop", err)
-                end
+                if not ok and logDiag then logDiag("ERR", "Wheel.Loop", err) end
                 task.wait(1)
             end
         end)
     end
 
     -- ==========================================
-    -- 9. AUTO CLAIM PLAYTIME / DAILY + OPTIONAL ONI ROLL
+    -- 9. AUTO CLAIM PLAYTIME / DAILY + EXACT LUCKY ONI AUTO-ROLL
     -- ==========================================
     do
         local function fireOrInvoke(tag, rem, ...)
-            if not rem then return end
+            if not rem then return false, nil end
             local args = { ... }
-            safeCall(tag, function()
+            return safeCall(tag, function()
                 if rem:IsA("RemoteEvent") then rem:FireServer(table.unpack(args))
-                elseif rem:IsA("RemoteFunction") then rem:InvokeServer(table.unpack(args)) end
+                elseif rem:IsA("RemoteFunction") then return rem:InvokeServer(table.unpack(args)) end
             end)
         end
         if Rem.ShowReward and Rem.ShowReward:IsA("RemoteEvent") then
-            bind(Rem.ShowReward.OnClientEvent, function()
-                State.rewardsClaimed += 1
-            end, "Rewards.ShowReward")
+            bind(Rem.ShowReward.OnClientEvent, function() State.rewardsClaimed += 1 end, "Rewards.ShowReward")
         end
 
         local lastDailyTry, ptAttempted = 0, {}
-
         task.spawn(function()
             task.wait(4)
             while State.alive do
@@ -224,40 +186,73 @@ return function(ctx)
                     if cfg.AutoClaimRewards then
                         local now = os.clock()
                         if Rem.ClaimDaily and (lastDailyTry == 0 or (now - lastDailyTry) >= TUNING.DailyCheckInterval) then
-                            lastDailyTry = now
-                            fireOrInvoke("Rewards.ClaimDaily", Rem.ClaimDaily)
+                            lastDailyTry = now; fireOrInvoke("Rewards.ClaimDaily", Rem.ClaimDaily)
                         end
                         if Rem.ClaimPlaytime then
                             local elapsed = os.time() - State.startTime
                             for idx, sec in ipairs(TUNING.PlaytimeThresholds) do
                                 if elapsed >= sec and (not ptAttempted[idx] or (now - ptAttempted[idx]) > 300) then
-                                    ptAttempted[idx] = now
-                                    fireOrInvoke("Rewards.ClaimPlaytime", Rem.ClaimPlaytime, idx)
-                                    task.wait(0.15)
+                                    ptAttempted[idx] = now; fireOrInvoke("Rewards.ClaimPlaytime", Rem.ClaimPlaytime, idx); task.wait(0.15)
                                 end
                             end
                         end
                     end
                 end)
-                if not ok and logDiag then
-                    logDiag("ERR", "Rewards.ClaimLoop", err)
-                end
+                if not ok and logDiag then logDiag("ERR", "Rewards.ClaimLoop", err) end
                 task.wait(TUNING.RewardCheckInterval)
             end
         end)
 
+        -- Exacte Lucky Oni Roll (uit LuckyOniController):
+        --   Rem.OniRoll:InvokeServer() -> { reels = {...}, outcome = "SixSeven"|"Apple"|"Banana"|"Grape"|"", amount = n }
+        --   Bij outcome == "SixSeven" (of openstaande LuckyOniPrize): Rem.OniDone:FireServer()
+        local lastDoneTick = 0
         task.spawn(function()
             while State.alive do
-                local waitSec = 5
+                local waitSec = 0.8
                 local ok, err = pcall(function()
-                    if cfg.AutoOniRoll and Rem.OniRoll and (tonumber(LocalPlayer:GetAttribute("LuckyOniRolls")) or 0) > 0 then
-                        fireOrInvoke("Rewards.OniRoll", Rem.OniRoll)
-                        waitSec = TUNING.OniRollCheckInterval
+                    if not (cfg.AutoOniRoll and Rem.OniRoll) then return end
+
+                    -- 1) Openstaande jackpot-prijs altijd netjes afronden via OniDone
+                    local pendingPrize = LocalPlayer:GetAttribute("LuckyOniPrize")
+                    local inCine = LocalPlayer:GetAttribute("LuckyOniCinematic") == true
+                    if pendingPrize ~= nil and pendingPrize ~= "" and not inCine and Rem.OniDone then
+                        if (os.clock() - lastDoneTick) >= 2.0 then
+                            lastDoneTick = os.clock()
+                            fireOrInvoke("Oni.DonePending", Rem.OniDone)
+                            if logDiag then logDiag("INFO", "Oni.Done", "Pending prize afgerond: " .. tostring(pendingPrize)) end
+                        end
+                        waitSec = 0.6
+                        return
+                    end
+
+                    -- 2) Direct rollen zolang LuckyOniRolls > 0 (0.45s tempo, blijft onder 1.5s game auto-roll)
+                    local rolls = tonumber(LocalPlayer:GetAttribute("LuckyOniRolls")) or 0
+                    if rolls > 0 and not inCine then
+                        local okR, res = fireOrInvoke("Oni.Roll", Rem.OniRoll)
+                        if okR and type(res) == "table" and type(res.reels) == "table" then
+                            State.oniRollsDone = (State.oniRollsDone or 0) + 1
+                            local outcome = (type(res.outcome) == "string" and res.outcome ~= "") and res.outcome or nil
+                            if outcome == "SixSeven" then
+                                task.wait(0.15)
+                                if State.alive and Rem.OniDone then
+                                    lastDoneTick = os.clock()
+                                    fireOrInvoke("Oni.DoneJackpot", Rem.OniDone)
+                                end
+                                if logDiag then logDiag("INFO", "Oni.Jackpot", "JACKPOT! Lucky Oni gewonnen en geclaimd!") end
+                            elseif outcome then
+                                if logDiag then
+                                    logDiag("INFO", "Oni.Win", outcome .. " (amt=" .. tostring(res.amount) .. ")")
+                                end
+                            end
+                            waitSec = 0.45
+                        else
+                            -- Server gaf nil / busy terug -> rustig wachten
+                            waitSec = 2.0
+                        end
                     end
                 end)
-                if not ok and logDiag then
-                    logDiag("ERR", "Rewards.OniRollLoop", err)
-                end
+                if not ok and logDiag then logDiag("ERR", "Rewards.OniRollLoop", err) end
                 task.wait(waitSec)
             end
         end)
@@ -269,26 +264,19 @@ return function(ctx)
     do
         if getconnections then
             safeCall("AntiAFK.WindowFocusReleased", function()
-                for _, c in pairs(getconnections(UserInputService.WindowFocusReleased)) do
-                    disableAndTrackConn(c)
-                end
+                for _, c in pairs(getconnections(UserInputService.WindowFocusReleased)) do disableAndTrackConn(c) end
             end)
         end
 
         local function pulseAntiAfk()
             if not State.alive or not cfg.AntiAFK then return end
-            local okVU = pcall(function()
-                VirtualUser:CaptureController()
-                VirtualUser:ClickButton2(Vector2.new())
-            end)
+            local okVU = pcall(function() VirtualUser:CaptureController(); VirtualUser:ClickButton2(Vector2.new()) end)
             if not okVU then
                 task.spawn(function()
                     safeCall("AntiAFK.VIMFallback", function()
                         VirtualInputManager:SendKeyEvent(true, Enum.KeyCode.Unknown, false, game)
                         task.wait(0.05)
-                        if State.alive then
-                            VirtualInputManager:SendKeyEvent(false, Enum.KeyCode.Unknown, false, game)
-                        end
+                        if State.alive then VirtualInputManager:SendKeyEvent(false, Enum.KeyCode.Unknown, false, game) end
                     end)
                 end)
             end
@@ -298,10 +286,7 @@ return function(ctx)
         bind(GuiService.ErrorMessageChanged, function(msg)
             if msg and msg ~= "" then State.isKicked = true; writeWatchdog("KICK") end
         end, "Watchdog.ErrorMessage")
-        if GuiService:GetErrorMessage() ~= "" then
-            State.isKicked = true
-            writeWatchdog("KICK")
-        end
+        if GuiService:GetErrorMessage() ~= "" then State.isKicked = true; writeWatchdog("KICK") end
 
         task.spawn(function()
             safeCall("Watchdog.ErrorPromptHook", function()
@@ -319,24 +304,16 @@ return function(ctx)
         task.spawn(function()
             while State.alive do
                 task.wait(TUNING.WatchdogInterval)
-                local ok, err = pcall(function()
-                    if State.alive and not State.isKicked then writeWatchdog(os.time()) end
-                end)
-                if not ok and logDiag then
-                    logDiag("ERR", "Watchdog.Tick", err)
-                end
+                local ok, err = pcall(function() if State.alive and not State.isKicked then writeWatchdog(os.time()) end end)
+                if not ok and logDiag then logDiag("ERR", "Watchdog.Tick", err) end
             end
         end)
 
         task.spawn(function()
             while State.alive do
                 task.wait(TUNING.AntiAfkInterval)
-                local ok, err = pcall(function()
-                    if State.alive and cfg.AntiAFK then pulseAntiAfk() end
-                end)
-                if not ok and logDiag then
-                    logDiag("ERR", "AntiAFK.Tick", err)
-                end
+                local ok, err = pcall(function() if State.alive and cfg.AntiAFK then pulseAntiAfk() end end)
+                if not ok and logDiag then logDiag("ERR", "AntiAFK.Tick", err) end
             end
         end)
     end

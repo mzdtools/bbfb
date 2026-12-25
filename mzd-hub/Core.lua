@@ -57,7 +57,7 @@ return function(ctx)
         -- Events tab
         AutoBossEvent = true,
         AutoOniEvent = true,
-        AutoOniRoll = false,        -- optional (client args for Roll not yet verified)
+        AutoOniRoll = true,        -- optional (client args for Roll not yet verified)
         AutoCandyStorm = true,
         AutoModifierEvents = true,  -- Lava 8x, Electric 7.5x, Hacker 7x, Taco 7x
         ModifierMinMult = 7,
@@ -99,7 +99,7 @@ return function(ctx)
         BossMoveToRefresh = 0.18,
         BossNudgeStep = 14,
         BossNudgeInterval = 0.05,
-        BossTargetWS = 100,             -- Override voor game WalkSpeed=40
+        BossTargetWS = 100,             -- Override voor game WalkSpeed=36+SpeedLevel*4
         BossHoverOffset = 5,            -- Boven Stampede HitHeight=3
         BossLaneHalfWidth = 36,         -- Echte baan is Corridor=40 (80 studs breed!)
         BossCorridorCenterX = -25.76,   -- Uit BossChaseController
@@ -149,7 +149,7 @@ return function(ctx)
         if type(getgenv().MzD) ~= "table" then
             getgenv().MzD = {}
         end
-        getgenv().MzD_Version = 17
+        getgenv().MzD_Version = 19
         for k, v in pairs(defaultCfg) do
             if getgenv().MzD[k] == nil then
                 getgenv().MzD[k] = v
@@ -506,6 +506,10 @@ return function(ctx)
         tryRequire("RingsBar", ClientModules, "RingsBarController", true)
         tryRequire("LowGraphics", ClientModules, "LowGraphics", false)
         tryRequire("ChaseClient", ClientModules, "ChaseClient", false)
+        local ccInst = ClientModules:FindFirstChild("ChaseClient")
+        if ccInst then
+            tryRequire("ChaseState", ccInst, "State", false)
+        end
     end
     if SharedConfig then
         tryRequire("BookConfig", SharedConfig, "BookConfig", false)
@@ -732,7 +736,6 @@ return function(ctx)
         return cfg.AutoBlast or (getActiveEventReason() ~= nil)
     end
 
-    -- Export Core API onto shared context
     ctx.Players = Players
     ctx.ReplicatedStorage = ReplicatedStorage
     ctx.TweenService = TweenService

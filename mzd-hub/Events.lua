@@ -28,13 +28,19 @@ return function(ctx)
     local isLuckyOniActive = ctx.isLuckyOniActive
     local getActiveEventReason = ctx.getActiveEventReason
 
-    -- 1) Blokkeer alle Boss-slowdowns (0.12 muur / 0.3 slam / 0.5 wave)
+    -- 1) Blokkeer alle Boss-slowdowns ZONDER dat origSetSpeedScale WalkSpeed terugzet naar 36!
     local origSetSpeedScale = nil
     if Mods.ChaseClient and type(Mods.ChaseClient.SetSpeedScale) == "function" then
         origSetSpeedScale = Mods.ChaseClient.SetSpeedScale
         Mods.ChaseClient.SetSpeedScale = function(scale, ...)
             if State.alive and cfg.BossAvoidWalls and isBossActive() and type(scale) == "number" and scale < 1 then
-                return origSetSpeedScale(1, ...)
+                if Mods.ChaseState then Mods.ChaseState.speedScale = 1 end
+                local char = LocalPlayer.Character
+                local hum = char and char:FindFirstChildOfClass("Humanoid")
+                if hum and cfg.BossStepAssist and hum.WalkSpeed < (TUNING.BossTargetWS or 100) then
+                    hum.WalkSpeed = TUNING.BossTargetWS or 100
+                end
+                return
             end
             return origSetSpeedScale(scale, ...)
         end
@@ -198,7 +204,8 @@ return function(ctx)
 
         for _, m in ipairs(fx:GetChildren()) do
             if m.Name == "BossLava" and m:IsA("PVInstance") then
-                local p = m:GetPivot().Position
+                local baseP = m:FindFirstChildWhichIsA("BasePart")
+                local p = baseP and baseP.Position or m:GetPivot().Position
                 if minY <= (p.Y + hh) and maxY >= (p.Y - 4) then
                     if segHitsAABBXZ(fromPos.X, fromPos.Z, toPos.X, toPos.Z, p.X, p.Z, coreHW, coreHD) then
                         return { Instance = m, Normal = Vector3.new(0, 0, 1) }
@@ -337,7 +344,6 @@ return function(ctx)
     local function stepBossGroundMagnet()
         if not bossGround.active then return end
         if not (cfg.BossBallMagnet and cfg.BossStepAssist) then return end
-        -- Yield completely to runBackCollectingBossBalls (wall-avoid + slope Y-correction)
         if State.bossRunActive or State.blastInFlight then return end
         if not isBossActive() then return end
 
@@ -374,6 +380,18 @@ return function(ctx)
     end
 
     bind(RunService.Heartbeat, function()
+        -- Houd WalkSpeed vast tijdens de hele actieve Boss-chase
+        if cfg.BossStepAssist and isBossActive() and Mods.ChaseState
+            and Mods.ChaseState.state == "chasing" and not Mods.ChaseState.reachedSafe then
+            if Mods.ChaseState.speedScale and Mods.ChaseState.speedScale < 1 then
+                Mods.ChaseState.speedScale = 1
+            end
+            local char = LocalPlayer.Character
+            local hum = char and char:FindFirstChildOfClass("Humanoid")
+            if hum and hum.Health > 0 and hum.WalkSpeed < (TUNING.BossTargetWS or 100) then
+                hum.WalkSpeed = TUNING.BossTargetWS or 100
+            end
+        end
         if not bossGround.active then return end
         stepBossGroundMagnet()
     end, "Events.BossGroundMagnet")
@@ -429,7 +447,7 @@ return function(ctx)
 
     do
         local function extractFruitPositions(a, b)
-            local list = (type(b) == "table" and #b > 0) and b or ((type(a) == "table") and a or nil)
+            local list = (type(a) == "table") and a or ((type(b) == "table") and b or nil)
             if not list then return end
             oniAir.fruits = {}
             for i, item in ipairs(list) do
@@ -451,7 +469,7 @@ return function(ctx)
         end
         if Rem.OniFruitHit and Rem.OniFruitHit:IsA("RemoteEvent") then
             bind(Rem.OniFruitHit.OnClientEvent, function(a, b)
-                local idx = (type(b) == "number") and b or ((type(a) == "number") and a or nil)
+                local idx = (type(a) == "number") and a or ((type(b) == "number") and b or nil)
                 if idx and oniAir.fruits[idx] then
                     if not oniAir.fruits[idx].consumed then
                         oniAir.fruits[idx].consumed = true
@@ -653,10 +671,7 @@ return function(ctx)
 
             local function recordMatch(n, m, mEnd, mInactive)
                 if not foundName or m > foundMult then
-                    foundName = n
-                    foundMult = m
-                    foundEnd = mEnd
-                    foundInactive = mInactive
+                    foundName = n; foundMult = m; foundEnd = mEnd; foundInactive = mInactive
                 elseif string.lower(n) == string.lower(foundName) then
                     if mEnd ~= nil and foundEnd == nil then foundEnd = mEnd end
                     if mInactive then foundInactive = true end
@@ -691,10 +706,7 @@ return function(ctx)
                     for _, val in pairs(v) do
                         if type(val) == "string" then
                             local n, m = resolveModInfo(val, false)
-                            if n then
-                                localFound = true
-                                recordMatch(n, m, nextEnd, nextInactive)
-                            end
+                            if n then localFound = true; recordMatch(n, m, nextEnd, nextInactive) end
                         end
                     end
                     for k, val in pairs(v) do
@@ -718,96 +730,60 @@ return function(ctx)
                 end
             end
 
-            for i = 1, argCount do
-                scan(select(i, ...), 0, nil, false)
-            end
+            for i = 1, argCount do scan(select(i, ...), 0, nil, false) end
 
             if foundName then
                 local resolvedEnd = (foundEnd ~= nil) and foundEnd or topEnd
                 local isSameBackup = (lastRemoteMod.name ~= nil and string.lower(lastRemoteMod.name) == string.lower(foundName))
                 local isSameMod = (modTracker.name ~= nil and string.lower(modTracker.name) == string.lower(foundName))
-
                 if foundInactive or (resolvedEnd ~= nil and resolvedEnd <= now) then
                     if isSameBackup then clearRemoteBackup() end
-                    if isSameMod then
-                        clearModTracker()
-                        restoreRemoteBackupIfActive(now)
-                    end
+                    if isSameMod then clearModTracker(); restoreRemoteBackupIfActive(now) end
                     return
                 end
-
                 local backupActive = isEntryActive(lastRemoteMod, now)
                 local curActive = isEntryActive(modTracker, now)
-
                 local backupEnds = resolvedEnd or ((isSync and isSameBackup and backupActive) and lastRemoteMod.endsAt or (now + 300))
                 if (not backupActive) or isSameBackup or foundMult >= (tonumber(lastRemoteMod.mult) or 0) then
-                    lastRemoteMod.name = foundName
-                    lastRemoteMod.mult = foundMult
-                    lastRemoteMod.endsAt = backupEnds
+                    lastRemoteMod.name = foundName; lastRemoteMod.mult = foundMult; lastRemoteMod.endsAt = backupEnds
                 end
-
                 local newEnds = resolvedEnd or ((isSync and isSameMod and curActive) and modTracker.endsAt or (now + 300))
                 if (not curActive) or isSameMod or foundMult >= (tonumber(modTracker.mult) or 0) then
-                    modTracker.name = foundName
-                    modTracker.mult = foundMult
-                    modTracker.endsAt = newEnds
-                    modTracker.source = "remote"
-                    modTracker.sourceInst = nil
+                    modTracker.name = foundName; modTracker.mult = foundMult; modTracker.endsAt = newEnds
+                    modTracker.source = "remote"; modTracker.sourceInst = nil
                 end
             elseif isSync and ((not hasAnyNonNil) or allEmptyTables or explicitClear or topInactive) then
                 clearRemoteBackup()
-                if modTracker.source == "remote" or explicitClear then
-                    clearModTracker()
-                end
+                if modTracker.source == "remote" or explicitClear then clearModTracker() end
             end
         end
 
         if Rem.EvStarted and Rem.EvStarted:IsA("RemoteEvent") then
-            bind(Rem.EvStarted.OnClientEvent, function(...)
-                ingestEventPayload(false, ...)
-            end, "Events.EvStarted")
+            bind(Rem.EvStarted.OnClientEvent, function(...) ingestEventPayload(false, ...) end, "Events.EvStarted")
         end
         if Rem.EvSync and Rem.EvSync:IsA("RemoteEvent") then
-            bind(Rem.EvSync.OnClientEvent, function(...)
-                ingestEventPayload(true, ...)
-            end, "Events.EvSync")
+            bind(Rem.EvSync.OnClientEvent, function(...) ingestEventPayload(true, ...) end, "Events.EvSync")
         end
         if Rem.EvEnded and Rem.EvEnded:IsA("RemoteEvent") then
             bind(Rem.EvEnded.OnClientEvent, function(...)
                 local n = select("#", ...)
-                if logDiag then
-                    logDiag("INFO", "Events.EvEnded", serializeVarargs(n, ...))
-                end
+                if logDiag then logDiag("INFO", "Events.EvEnded", serializeVarargs(n, ...)) end
                 local now = getServerNow()
                 local hasMeaningful = false
                 for i = 1, n do
                     local v = select(i, ...)
-                    if type(v) == "table" then
-                        if next(v) ~= nil then hasMeaningful = true; break end
-                    elseif v ~= nil then
-                        hasMeaningful = true; break
-                    end
+                    if type(v) == "table" then if next(v) ~= nil then hasMeaningful = true; break end
+                    elseif v ~= nil then hasMeaningful = true; break end
                 end
-                if not hasMeaningful then
-                    clearRemoteBackup()
-                    clearModTracker()
-                    return
-                end
+                if not hasMeaningful then clearRemoteBackup(); clearModTracker(); return end
                 local matchedBackup, matchedMod = false, false
                 for i = 1, n do
                     local v = select(i, ...)
-                    if not matchedBackup and lastRemoteMod.name and matchesAnyArg(v, lastRemoteMod.name, 0, {}) then
-                        matchedBackup = true
-                    end
-                    if not matchedMod and modTracker.name and matchesAnyArg(v, modTracker.name, 0, {}) then
-                        matchedMod = true
-                    end
+                    if not matchedBackup and lastRemoteMod.name and matchesAnyArg(v, lastRemoteMod.name, 0, {}) then matchedBackup = true end
+                    if not matchedMod and modTracker.name and matchesAnyArg(v, modTracker.name, 0, {}) then matchedMod = true end
                 end
                 if matchedBackup then clearRemoteBackup() end
-                if matchedMod then
-                    clearModTracker()
-                    restoreRemoteBackupIfActive(now)
-                end
+                if matchedMod then clearModTracker(); restoreRemoteBackupIfActive(now) end
             end, "Events.EvEnded")
         end
 
@@ -819,22 +795,16 @@ return function(ctx)
                     local curActive = isEntryActive(modTracker, now)
                     local curMult = tonumber(modTracker.mult) or 0
                     if (not curActive) or (modTracker.source ~= "remote" and m >= curMult) or m > curMult then
-                        modTracker.name = n
-                        modTracker.mult = m
-                        modTracker.endsAt = now + 300
-                        modTracker.source = "workspace"
-                        modTracker.sourceInst = ch
-                        if logDiag then
-                            logDiag("INFO", "Events.WorkspaceMod", ch.Name .. " -> " .. n .. " " .. tostring(m) .. "x")
-                        end
+                        modTracker.name = n; modTracker.mult = m; modTracker.endsAt = now + 300
+                        modTracker.source = "workspace"; modTracker.sourceInst = ch
+                        if logDiag then logDiag("INFO", "Events.WorkspaceMod", ch.Name .. " -> " .. n .. " " .. tostring(m) .. "x") end
                     end
                 end
             end
         end, "Events.WorkspaceChildAdded")
         bind(Workspace.ChildRemoved, function(ch)
             if modTracker.source == "workspace" and modTracker.sourceInst and ch == modTracker.sourceInst then
-                clearModTracker()
-                restoreRemoteBackupIfActive(getServerNow())
+                clearModTracker(); restoreRemoteBackupIfActive(getServerNow())
             end
         end, "Events.WorkspaceChildRemoved")
 
@@ -850,15 +820,10 @@ return function(ctx)
                 task.wait(10)
                 local ok, err = pcall(function()
                     local now = getServerNow()
-                    if lastRemoteMod.name and lastRemoteMod.endsAt <= now then
-                        clearRemoteBackup()
-                    end
+                    if lastRemoteMod.name and lastRemoteMod.endsAt <= now then clearRemoteBackup() end
                     if modTracker.name and modTracker.endsAt <= now then
-                        if logDiag then
-                            logDiag("INFO", "Events.ModExpired", tostring(modTracker.name) .. " expired")
-                        end
-                        clearModTracker()
-                        restoreRemoteBackupIfActive(now)
+                        if logDiag then logDiag("INFO", "Events.ModExpired", tostring(modTracker.name) .. " expired") end
+                        clearModTracker(); restoreRemoteBackupIfActive(now)
                     end
                     if modTracker.name and Rem.EvRequestSync and Rem.EvRequestSync:IsA("RemoteEvent") then
                         if (os.clock() - lastSyncReqTick) >= 20 then
@@ -867,27 +832,22 @@ return function(ctx)
                         end
                     end
                 end)
-                if not ok and logDiag then
-                    logDiag("ERR", "Events.SyncLoop", err)
-                end
+                if not ok and logDiag then logDiag("ERR", "Events.SyncLoop", err) end
             end
         end)
     end
 
     bind(ReplicatedStorage:GetAttributeChangedSignal("BossActive"), function()
         if isBossActive() then
-            local r = getActiveEventReason()
-            if r then engageEventMode(r) end
+            local r = getActiveEventReason(); if r then engageEventMode(r) end
         else
-            stopBossGround()
-            bossAir.balls = {}
+            stopBossGround(); bossAir.balls = {}
         end
     end, "Events.BossActiveChanged")
 
     bind(ReplicatedStorage:GetAttributeChangedSignal("LuckyOniActive"), function()
         if isLuckyOniActive() then
-            local r = getActiveEventReason()
-            if r then engageEventMode(r) end
+            local r = getActiveEventReason(); if r then engageEventMode(r) end
         else
             oniAir.fruits = {}
         end
