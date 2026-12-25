@@ -85,7 +85,7 @@ return function(ctx)
     }
 
     local TUNING = {
-        -- Boss Ball Sweep, Wall-Avoid & Pacing (BossEventConfig)
+        -- Boss Ball Sweep, Wall-Avoid & Pacing (BossEventConfig / BossChaseController)
         BossBallDetectRange = 54,
         BossBallMaxStep = 14,
         BossBallStepInterval = 0.05,
@@ -100,8 +100,9 @@ return function(ctx)
         BossNudgeStep = 14,
         BossNudgeInterval = 0.05,
         BossTargetWS = 100,             -- Override voor game WalkSpeed=40
-        BossHoverOffset = 5,            -- Boven Stampede (HitHeight=3, ClearHeight=2.5)
-        BossLaneHalfWidth = 14,         -- Binnen SideFlames (Width=26)
+        BossHoverOffset = 5,            -- Boven Stampede HitHeight=3
+        BossLaneHalfWidth = 36,         -- Echte baan is Corridor=40 (80 studs breed!)
+        BossCorridorCenterX = -25.76,   -- Uit BossChaseController
         BossWallRayDist = 18,
         BossStuckJumpSec = 0.22,
         BossStuckAbortSec = 2.0,
@@ -504,6 +505,7 @@ return function(ctx)
         tryRequire("BlastPowerEdit", ClientModules, "BlastPowerEdit", false)
         tryRequire("RingsBar", ClientModules, "RingsBarController", true)
         tryRequire("LowGraphics", ClientModules, "LowGraphics", false)
+        tryRequire("ChaseClient", ClientModules, "ChaseClient", false)
     end
     if SharedConfig then
         tryRequire("BookConfig", SharedConfig, "BookConfig", false)

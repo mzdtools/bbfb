@@ -1,7 +1,8 @@
 -- =====================================================================
 --  MzD Hub v3.7 | Events.lua
---  Boss, Lucky Oni & Modifier event tracking, hazard-aware raycasts,
---  trackDir calculation and forward-only ground-ball target selection.
+--  Boss, Lucky Oni & Modifier event tracking, SetSpeedScale hook,
+--  BossLava box check (CanQuery=false), trackDir calculation and
+--  forward-only ground-ball target selection.
 -- =====================================================================
 return function(ctx)
     local ReplicatedStorage = ctx.ReplicatedStorage
@@ -26,6 +27,23 @@ return function(ctx)
     local isBossActive = ctx.isBossActive
     local isLuckyOniActive = ctx.isLuckyOniActive
     local getActiveEventReason = ctx.getActiveEventReason
+
+    -- 1) Blokkeer alle Boss-slowdowns (0.12 muur / 0.3 slam / 0.5 wave)
+    local origSetSpeedScale = nil
+    if Mods.ChaseClient and type(Mods.ChaseClient.SetSpeedScale) == "function" then
+        origSetSpeedScale = Mods.ChaseClient.SetSpeedScale
+        Mods.ChaseClient.SetSpeedScale = function(scale, ...)
+            if State.alive and cfg.BossAvoidWalls and isBossActive() and type(scale) == "number" and scale < 1 then
+                return origSetSpeedScale(1, ...)
+            end
+            return origSetSpeedScale(scale, ...)
+        end
+        onCleanup(function()
+            if Mods.ChaseClient and origSetSpeedScale then
+                Mods.ChaseClient.SetSpeedScale = origSetSpeedScale
+            end
+        end)
+    end
 
     local bossGround = {
         runId = nil,
@@ -136,7 +154,76 @@ return function(ctx)
         return hit.Normal.Y < 0.35
     end
 
+    -- 2) Exacte XZ segment-vs-box check voor BossLava in workspace.BossChaseFX (CanQuery=false!)
+    local function segHitsAABBXZ(fX, fZ, tX, tZ, cX, cZ, hx, hz)
+        local tmin, tmax = 0, 1
+        local dx = tX - fX
+        if math.abs(dx) < 1e-6 then
+            if fX < (cX - hx) or fX > (cX + hx) then return false end
+        else
+            local inv = 1 / dx
+            local t1 = ((cX - hx) - fX) * inv
+            local t2 = ((cX + hx) - fX) * inv
+            if t1 > t2 then t1, t2 = t2, t1 end
+            tmin = math.max(tmin, t1)
+            tmax = math.min(tmax, t2)
+            if tmin > tmax then return false end
+        end
+        local dz = tZ - fZ
+        if math.abs(dz) < 1e-6 then
+            if fZ < (cZ - hz) or fZ > (cZ + hz) then return false end
+        else
+            local inv = 1 / dz
+            local t1 = ((cZ - hz) - fZ) * inv
+            local t2 = ((cZ + hz) - fZ) * inv
+            if t1 > t2 then t1, t2 = t2, t1 end
+            tmin = math.max(tmin, t1)
+            tmax = math.min(tmax, t2)
+            if tmin > tmax then return false end
+        end
+        return true
+    end
+
+    local function checkBossLavaBox(fromPos, toPos, pad)
+        local fx = Workspace:FindFirstChild("BossChaseFX")
+        if not fx then return nil end
+        local chaseCfg = Mods.BossEventConfig and Mods.BossEventConfig.Chase
+        local coreHW = ((chaseCfg and chaseCfg.WallWidth) or 22) * 0.5
+        local coreHD = ((chaseCfg and chaseCfg.WallDepth) or 3) * 0.5
+        local extraPad = pad or 2.5
+        local hw = coreHW + extraPad
+        local hd = coreHD + extraPad
+        local hh = ((chaseCfg and chaseCfg.WallHeight) or 16) + 2
+        local minY, maxY = math.min(fromPos.Y, toPos.Y), math.max(fromPos.Y, toPos.Y)
+
+        for _, m in ipairs(fx:GetChildren()) do
+            if m.Name == "BossLava" and m:IsA("PVInstance") then
+                local p = m:GetPivot().Position
+                if minY <= (p.Y + hh) and maxY >= (p.Y - 4) then
+                    if segHitsAABBXZ(fromPos.X, fromPos.Z, toPos.X, toPos.Z, p.X, p.Z, coreHW, coreHD) then
+                        return { Instance = m, Normal = Vector3.new(0, 0, 1) }
+                    end
+                    if segHitsAABBXZ(fromPos.X, fromPos.Z, toPos.X, toPos.Z, p.X, p.Z, hw, hd) then
+                        local insidePad = math.abs(fromPos.X - p.X) <= hw and math.abs(fromPos.Z - p.Z) <= hd
+                        if not insidePad then
+                            return { Instance = m, Normal = Vector3.new(0, 0, 1) }
+                        end
+                        local dFrom = math.max(math.abs(fromPos.X - p.X) / hw, math.abs(fromPos.Z - p.Z) / hd)
+                        local dTo = math.max(math.abs(toPos.X - p.X) / hw, math.abs(toPos.Z - p.Z) / hd)
+                        if dTo <= dFrom then
+                            return { Instance = m, Normal = Vector3.new(0, 0, 1) }
+                        end
+                    end
+                end
+            end
+        end
+        return nil
+    end
+
     local function rayCheckWall(origin, flatDir, dist, char)
+        local lavaHit = checkBossLavaBox(origin, origin + flatDir * dist, 3.0)
+        if lavaHit then return lavaHit end
+
         local params = getRayParams(char)
         local hit = Workspace:Raycast(origin + Vector3.new(0, 1.2, 0), flatDir * dist, params)
         if isBlockingWallHit(hit) then return hit end
@@ -181,30 +268,36 @@ return function(ctx)
 
     local function findAvoidDir(origin, desiredFlatDir, dist, char)
         local trackDir = bossGround.trackDir or desiredFlatDir
-        local rightVec = trackDir:Cross(Vector3.new(0, 1, 0)).Unit
+        local centerX = TUNING.BossCorridorCenterX or -25.76
+        local halfW = TUNING.BossLaneHalfWidth or 36
         if not rayCheckWall(origin, desiredFlatDir, dist, char) then
             return desiredFlatDir, false, false
         end
+
         local bestDir, bestScore = nil, -math.huge
-        for _, deg in ipairs({ 25, -25, 45, -45, 65, -65, 75, -75 }) do
-            local rad = math.rad(deg)
-            local cs, sn = math.cos(rad), math.sin(rad)
-            local cand = Vector3.new(
-                desiredFlatDir.X * cs - desiredFlatDir.Z * sn,
-                0,
-                desiredFlatDir.X * sn + desiredFlatDir.Z * cs
-            ).Unit
-            if cand:Dot(trackDir) >= 0.15 and not rayCheckWall(origin, cand, dist + 2, char) then
-                local sidePen = 0
-                if bossGround.trackOrigin then
+        local function tryAngles(baseDir, angles)
+            for _, deg in ipairs(angles) do
+                local rad = math.rad(deg)
+                local cs, sn = math.cos(rad), math.sin(rad)
+                local cand = Vector3.new(
+                    baseDir.X * cs - baseDir.Z * sn,
+                    0,
+                    baseDir.X * sn + baseDir.Z * cs
+                ).Unit
+                if cand:Dot(trackDir) >= 0.15 and not rayCheckWall(origin, cand, dist + 2, char) then
+                    local sidePen = 0
                     local candDest = origin + cand * dist
-                    local sideOff = math.abs((candDest - bossGround.trackOrigin):Dot(rightVec))
-                    local halfW = TUNING.BossLaneHalfWidth or 14
-                    if sideOff > halfW then sidePen = (sideOff - halfW) * 0.25 end
+                    local sideOff = math.abs(candDest.X - centerX)
+                    if sideOff > halfW then sidePen = (sideOff - halfW) * 0.5 end
+                    local sc = cand:Dot(trackDir) - sidePen
+                    if sc > bestScore then bestScore = sc; bestDir = cand end
                 end
-                local sc = cand:Dot(trackDir) - sidePen
-                if sc > bestScore then bestScore = sc; bestDir = cand end
             end
+        end
+
+        tryAngles(desiredFlatDir, { 25, -25, 45, -45, 65, -65, 75, -75 })
+        if not bestDir then
+            tryAngles(trackDir, { 45, -45, 65, -65, 75, -75, 80, -80 })
         end
         if bestDir then return bestDir, true, false end
         return trackDir, true, true
@@ -808,6 +901,7 @@ return function(ctx)
     ctx.stopBossGround = stopBossGround
     ctx.engageEventMode = engageEventMode
     ctx.isBlockingWallHit = isBlockingWallHit
+    ctx.checkBossLavaBox = checkBossLavaBox
     ctx.rayCheckWall = rayCheckWall
     ctx.findAvoidDir = findAvoidDir
     ctx.pickNextGroundBall = pickNextGroundBall

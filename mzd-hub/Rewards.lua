@@ -73,8 +73,8 @@ return function(ctx)
         end
 
         local function doOneFastSpin()
-            if not Rem.WheelRequestSpin then return end
-            spinsBeforeSpin = State.wheelSpins
+            if not Rem.WheelRequestSpin then return false end
+            spinsBeforeSpin = tonumber(State.wheelSpins) or 0
             spinDone = false
             spinSucceeded = false
             spinSawActive = false
@@ -84,7 +84,7 @@ return function(ctx)
             if not fired then
                 awaitingSpin = false
                 spinSawActive = false
-                return
+                return false
             end
             local t0 = os.clock()
             while State.alive and not spinDone and (os.clock() - t0) < math.max(TUNING.WheelSpinTimeoutBase, lastDuration + 2.5) do
@@ -96,6 +96,7 @@ return function(ctx)
                 State.wheelTotalSpins += 1
             end
             task.wait(0.2)
+            return spinSucceeded
         end
 
         if Rem.WheelUpdated and Rem.WheelUpdated:IsA("RemoteEvent") then
@@ -138,44 +139,58 @@ return function(ctx)
 
         task.spawn(function()
             while State.alive do
-                local golden = checkGoldenActive()
-                State.wheelGoldenActive = golden
-                if Rem.WheelRequestSpin and Rem.GetWheelState then
-                    if cfg.AutoWheel and (os.clock() - lastSyncTick) >= TUNING.WheelSyncInterval then
-                        syncWheelState()
-                    end
-                    if wheelNextAt then
-                        State.wheelTimeLeft = math.max(0, wheelNextAt - os.clock())
-                    end
-                    if cfg.AutoWheel then
-                        if golden and State.wheelSpins > 0 and not State.wheelSpinning then
-                            State.wheelStatus = "GOLDEN ACTIEF (Draaien!)"
-                            while State.alive and cfg.AutoWheel and checkGoldenActive() and State.wheelSpins > 0 do
-                                if not State.wheelSpinning then doOneFastSpin(); syncWheelState() else task.wait(0.15) end
-                            end
-                        elseif (not cfg.WheelSaveForGolden) and State.wheelSpins > 0 and not State.wheelSpinning then
-                            State.wheelStatus = "Direct draaien"
-                            doOneFastSpin()
+                local ok, err = pcall(function()
+                    local golden = checkGoldenActive()
+                    State.wheelGoldenActive = golden
+                    if Rem.WheelRequestSpin and Rem.GetWheelState then
+                        if cfg.AutoWheel and (os.clock() - lastSyncTick) >= TUNING.WheelSyncInterval then
                             syncWheelState()
-                        elseif cfg.WheelSaveForGolden and (not golden) and State.wheelSpins > 0 and not State.wheelSpinning then
-                            local atCap = (State.wheelTimeLeft == nil)
-                                or (State.wheelFreeHeld >= State.wheelMaxFree)
-                                or (State.wheelFreeHeld >= (State.wheelMaxFree - 1) and (State.wheelTimeLeft or 999) <= TUNING.WheelCapWarnSec)
-                            if atCap then
-                                State.wheelStatus = "Cap-protect (1 spin)"
+                        end
+                        if wheelNextAt then
+                            State.wheelTimeLeft = math.max(0, wheelNextAt - os.clock())
+                        end
+                        if cfg.AutoWheel then
+                            local curSpins = tonumber(State.wheelSpins) or 0
+                            local freeHeld = tonumber(State.wheelFreeHeld) or 0
+                            local maxFree = tonumber(State.wheelMaxFree) or 10
+                            local tl = tonumber(State.wheelTimeLeft)
+                            if golden and curSpins > 0 and not State.wheelSpinning then
+                                State.wheelStatus = "GOLDEN ACTIEF (Draaien!)"
+                                while State.alive and cfg.AutoWheel and checkGoldenActive() and (tonumber(State.wheelSpins) or 0) > 0 do
+                                    if not State.wheelSpinning then
+                                        local okSpin = doOneFastSpin()
+                                        syncWheelState()
+                                        if not okSpin then task.wait(1.0) end
+                                    else
+                                        task.wait(0.15)
+                                    end
+                                end
+                            elseif (not cfg.WheelSaveForGolden) and curSpins > 0 and not State.wheelSpinning then
+                                State.wheelStatus = "Direct draaien"
                                 doOneFastSpin()
                                 syncWheelState()
+                            elseif cfg.WheelSaveForGolden and (not golden) and curSpins > 0 and not State.wheelSpinning then
+                                local atCap = (maxFree > 0 and freeHeld >= maxFree)
+                                    or (maxFree > 0 and freeHeld >= (maxFree - 1) and tl ~= nil and tl <= TUNING.WheelCapWarnSec)
+                                if atCap then
+                                    State.wheelStatus = "Cap-protect (1 spin)"
+                                    doOneFastSpin()
+                                    syncWheelState()
+                                else
+                                    State.wheelStatus = "Sparen voor Golden"
+                                end
                             else
-                                State.wheelStatus = "Sparen voor Golden"
+                                State.wheelStatus = golden and "Golden actief (0 spins)" or (cfg.WheelSaveForGolden and "Sparen voor Golden" or "Wachten op spin")
                             end
                         else
-                            State.wheelStatus = golden and "Golden actief (0 spins)" or (cfg.WheelSaveForGolden and "Sparen voor Golden" or "Wachten op spin")
+                            State.wheelStatus = "Uit"
                         end
                     else
-                        State.wheelStatus = "Uit"
+                        State.wheelStatus = "Geen Wheel remotes"
                     end
-                else
-                    State.wheelStatus = "Geen Wheel remotes"
+                end)
+                if not ok and logDiag then
+                    logDiag("ERR", "Wheel.Loop", err)
                 end
                 task.wait(1)
             end
@@ -205,22 +220,27 @@ return function(ctx)
         task.spawn(function()
             task.wait(4)
             while State.alive do
-                if cfg.AutoClaimRewards then
-                    local now = os.clock()
-                    if Rem.ClaimDaily and (lastDailyTry == 0 or (now - lastDailyTry) >= TUNING.DailyCheckInterval) then
-                        lastDailyTry = now
-                        fireOrInvoke("Rewards.ClaimDaily", Rem.ClaimDaily)
-                    end
-                    if Rem.ClaimPlaytime then
-                        local elapsed = os.time() - State.startTime
-                        for idx, sec in ipairs(TUNING.PlaytimeThresholds) do
-                            if elapsed >= sec and (not ptAttempted[idx] or (now - ptAttempted[idx]) > 300) then
-                                ptAttempted[idx] = now
-                                fireOrInvoke("Rewards.ClaimPlaytime", Rem.ClaimPlaytime, idx)
-                                task.wait(0.15)
+                local ok, err = pcall(function()
+                    if cfg.AutoClaimRewards then
+                        local now = os.clock()
+                        if Rem.ClaimDaily and (lastDailyTry == 0 or (now - lastDailyTry) >= TUNING.DailyCheckInterval) then
+                            lastDailyTry = now
+                            fireOrInvoke("Rewards.ClaimDaily", Rem.ClaimDaily)
+                        end
+                        if Rem.ClaimPlaytime then
+                            local elapsed = os.time() - State.startTime
+                            for idx, sec in ipairs(TUNING.PlaytimeThresholds) do
+                                if elapsed >= sec and (not ptAttempted[idx] or (now - ptAttempted[idx]) > 300) then
+                                    ptAttempted[idx] = now
+                                    fireOrInvoke("Rewards.ClaimPlaytime", Rem.ClaimPlaytime, idx)
+                                    task.wait(0.15)
+                                end
                             end
                         end
                     end
+                end)
+                if not ok and logDiag then
+                    logDiag("ERR", "Rewards.ClaimLoop", err)
                 end
                 task.wait(TUNING.RewardCheckInterval)
             end
@@ -228,12 +248,17 @@ return function(ctx)
 
         task.spawn(function()
             while State.alive do
-                if cfg.AutoOniRoll and Rem.OniRoll and (tonumber(LocalPlayer:GetAttribute("LuckyOniRolls")) or 0) > 0 then
-                    fireOrInvoke("Rewards.OniRoll", Rem.OniRoll)
-                    task.wait(TUNING.OniRollCheckInterval)
-                else
-                    task.wait(5)
+                local waitSec = 5
+                local ok, err = pcall(function()
+                    if cfg.AutoOniRoll and Rem.OniRoll and (tonumber(LocalPlayer:GetAttribute("LuckyOniRolls")) or 0) > 0 then
+                        fireOrInvoke("Rewards.OniRoll", Rem.OniRoll)
+                        waitSec = TUNING.OniRollCheckInterval
+                    end
+                end)
+                if not ok and logDiag then
+                    logDiag("ERR", "Rewards.OniRollLoop", err)
                 end
+                task.wait(waitSec)
             end
         end)
     end
@@ -279,27 +304,39 @@ return function(ctx)
         end
 
         task.spawn(function()
-            local pg = CoreGui:FindFirstChild("RobloxPromptGui") or CoreGui:WaitForChild("RobloxPromptGui", 10)
-            local ov = pg and pg:FindFirstChild("promptOverlay")
-            if ov and State.alive then
-                if ov:FindFirstChild("ErrorPrompt") then State.isKicked = true; writeWatchdog("KICK") end
-                bind(ov.ChildAdded, function(ch)
-                    if ch.Name == "ErrorPrompt" then State.isKicked = true; writeWatchdog("KICK") end
-                end, "Watchdog.ErrorPrompt")
-            end
+            safeCall("Watchdog.ErrorPromptHook", function()
+                local pg = CoreGui:FindFirstChild("RobloxPromptGui") or CoreGui:WaitForChild("RobloxPromptGui", 10)
+                local ov = pg and pg:FindFirstChild("promptOverlay")
+                if ov and State.alive then
+                    if ov:FindFirstChild("ErrorPrompt") then State.isKicked = true; writeWatchdog("KICK") end
+                    bind(ov.ChildAdded, function(ch)
+                        if ch.Name == "ErrorPrompt" then State.isKicked = true; writeWatchdog("KICK") end
+                    end, "Watchdog.ErrorPrompt")
+                end
+            end)
         end)
 
         task.spawn(function()
             while State.alive do
                 task.wait(TUNING.WatchdogInterval)
-                if State.alive and not State.isKicked then writeWatchdog(os.time()) end
+                local ok, err = pcall(function()
+                    if State.alive and not State.isKicked then writeWatchdog(os.time()) end
+                end)
+                if not ok and logDiag then
+                    logDiag("ERR", "Watchdog.Tick", err)
+                end
             end
         end)
 
         task.spawn(function()
             while State.alive do
                 task.wait(TUNING.AntiAfkInterval)
-                if State.alive and cfg.AntiAFK then pulseAntiAfk() end
+                local ok, err = pcall(function()
+                    if State.alive and cfg.AntiAFK then pulseAntiAfk() end
+                end)
+                if not ok and logDiag then
+                    logDiag("ERR", "AntiAFK.Tick", err)
+                end
             end
         end)
     end
