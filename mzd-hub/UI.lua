@@ -1,5 +1,5 @@
 -- =====================================================================
---  MzD Hub v3.7 | UI.lua
+--  MzD Hub v3.8 | UI.lua
 --  Crystal-Obsidian v3.7 GUI (4 tabs) + dirty-checked live refresh loop.
 -- =====================================================================
 return function(ctx)
@@ -144,7 +144,7 @@ return function(ctx)
 
         local vpPill = Instance.new("Frame", topbar); vpPill.Size = UDim2.fromOffset(38, 18); vpPill.Position = UDim2.fromOffset(136, 14)
         vpPill.BackgroundColor3 = C.Card; vpPill.BorderSizePixel = 0; addCorner(vpPill, 5); addStroke(vpPill, C.Border, 1)
-        mkLabel(vpPill, "v3.7", UDim2.fromScale(1, 1), nil, Enum.Font.Code, 10, C.Cyan, Enum.TextXAlignment.Center)
+        mkLabel(vpPill, "v3.8", UDim2.fromScale(1, 1), nil, Enum.Font.Code, 10, C.Cyan, Enum.TextXAlignment.Center)
 
         local modePill = Instance.new("Frame", topbar); modePill.Size = UDim2.fromOffset(130, 22); modePill.Position = UDim2.new(1, -206, 0.5, -11)
         modePill.BackgroundColor3 = C.Card; modePill.BorderSizePixel = 0; addCorner(modePill, 11)
@@ -330,7 +330,7 @@ return function(ctx)
         mkToggle(pageBlast, "Auto Blast Farm (Altijd)", "Permanent Blast farmen (ook zonder actief event)", "AutoBlast", 1)
         mkToggle(pageBlast, "Auto Sell (Als Vol)", "Verkoopt niet-favorieten bij volle inventory", "AutoSellWhenFull", 2)
         mkToggle(pageBlast, "Boss Ball Run & Luchtballen", "Rent langs alle grondballen (10-stud radius!)", "BossBallMagnet", 3)
-        mkToggle(pageBlast, "Speed & Magnet Step Assist", "Veilige 22-stud stappen + forward boost vóór wave", "BossStepAssist", 4)
+        mkToggle(pageBlast, "Speed & Magnet Step Assist", "Veilige 14-stud stappen + hover & forward boost", "BossStepAssist", 4)
         mkToggle(pageBlast, "Ontwijk Boss Blokken & Jump", "Raycast ontwijkt LavaProp-muren + springt over golven", "BossAvoidWalls", 5)
         mkToggle(pageBlast, "Dichtstbijzijnde Lucht-target Eerst", "Aan = dichtstbijzijnde · Uit = strikt (Oni > Boss > Ring)", "AirTargetClosestFirst", 6)
         mkToggle(pageBlast, "Skip Drop & Chase Cutscenes", "Slaat dozen/totem popups & boss-intro direct over", "SkipAllCutscenes", 7)
@@ -390,15 +390,15 @@ return function(ctx)
             local bHp = tonumber(ReplicatedStorage:GetAttribute("BossHP")) or 0
             local bMax = tonumber(ReplicatedStorage:GetAttribute("BossMaxHP")) or 0
             local lines = {
-                "=== MzD Hub v3.7 Rapport ===",
+                "=== MzD Hub v3.8 Rapport ===",
                 string.format("User: %s | Duur: %s | Modus: %s | HomeCF: %s", LocalPlayer.Name, fmtTime(os.time() - State.startTime), State.currentMode, State.homeCF and "OK" or "nil"),
                 string.format("Rebirths: %d (+%d) | BP: %s/%s", rC, math.max(0, rC - State.startRebirths), fmtNum(bp), req == -1 and "MAX" or (req > 0 and fmtNum(req) or "?")),
                 string.format("Events -> Boss:%s(%d) | Oni:%s(%d) | Candy:%s | Disco:%s | Bald:%s | Mod:%s(%d)",
                     tostring(isBossActive()), State.bossEventsJoined, tostring(isLuckyOniActive()), State.oniEventsJoined,
                     fmtMmSs(getAttrRemaining("CandyStormEnds", now)), fmtMmSs(getAttrRemaining("DiscoEnds", now)), fmtMmSs(getAttrRemaining("BaldEnds", now)),
                     formatActiveMod(now, true), State.modEventsJoined),
-                string.format("Oni -> Rolls: %d/25 | Progress: %d/10 | FruitHit: %d",
-                    tonumber(LocalPlayer:GetAttribute("LuckyOniRolls")) or 0, tonumber(LocalPlayer:GetAttribute("LuckyOniProgress")) or 0, State.oniFruitsHit),
+                string.format("Oni -> Rolls: %d/25 | Progress: %d/10 | FruitHit: %d | Rolled: %d",
+                    tonumber(LocalPlayer:GetAttribute("LuckyOniRolls")) or 0, tonumber(LocalPlayer:GetAttribute("LuckyOniProgress")) or 0, State.oniFruitsHit, State.oniRollsDone or 0),
                 string.format("Wheel: %s | Spins:%d | Free:%d/%d | Timer:%s | Golden:%s | Sessie:%d",
                     State.wheelStatus, State.wheelSpins, State.wheelFreeHeld, State.wheelMaxFree, fmtMmSs(State.wheelTimeLeft), tostring(State.wheelGoldenActive), State.wheelTotalSpins),
                 string.format("Boek: %s | Gekocht:%d | X2:%d | Rewards:%d | Upgrades:%d | Base:%d/%d",

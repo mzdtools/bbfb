@@ -171,6 +171,7 @@ return function(ctx)
         totalBlasts = 0,
         ringsHit = 0,
         oniFruitsHit = 0,
+        oniRollsDone = 0,
         chaseSkips = 0,
         bossBallsHit = 0,
         bossGroundHits = 0,
