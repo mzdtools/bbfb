@@ -1,5 +1,5 @@
 -- =====================================================================
---  MzD Hub v3.7 | Core.lua
+--  MzD Hub v4.0 | Core.lua
 --  Services, config, tuning, state, diagnostics, shared ray params,
 --  BlastZone helpers, cleanup registry, remotes, modules & LowGFX.
 -- =====================================================================
@@ -29,9 +29,15 @@ return function(ctx)
 
     if getgenv then
         for _, cleanupKey in ipairs({
-            "MzDHub_Cleanup", "MzD_RingTest_Cleanup", "MzD_BossBall_Cleanup",
-            "MzD_Upgrade_Cleanup", "MzD_TrainZone_Cleanup", "MzD_BallSpy_Cleanup",
-            "MzD_Wheel_Cleanup", "MzD_OniSpy_Cleanup", "MzD_BossSpeedFix_Cleanup",
+            "MzDHub_Cleanup",
+            "MzD_RingTest_Cleanup",
+            "MzD_BossBall_Cleanup",
+            "MzD_Upgrade_Cleanup",
+            "MzD_TrainZone_Cleanup",
+            "MzD_BallSpy_Cleanup",
+            "MzD_Wheel_Cleanup",
+            "MzD_OniSpy_Cleanup",
+            "MzD_BossSpeedFix_Cleanup",
         }) do
             if type(getgenv()[cleanupKey]) == "function" then
                 pcall(getgenv()[cleanupKey], false)
@@ -52,14 +58,18 @@ return function(ctx)
         AutoBookTrain = true,
         AutoRebirth = true,
         AutoUpgradeBrainrots = true,
+        AutoCollectCash = true,
         AutoClaimRewards = true,
+        AutoOpenBossCases = true,
 
         -- Events tab
         AutoBossEvent = true,
         AutoOniEvent = true,
-        AutoOniRoll = true,        -- optional (client args for Roll not yet verified)
+        AutoOniRoll = true,
         AutoCandyStorm = true,
-        AutoModifierEvents = true,  -- Lava 8x, Electric 7.5x, Hacker 7x, Taco 7x
+        AutoModifierEvents = true,
+        AutoMeteors = true,
+        AutoVolcanoUpgrades = true,
         ModifierMinMult = 7,
         ReturnAfterEvent = true,
         AutoTrainZoneTP = true,
@@ -73,7 +83,7 @@ return function(ctx)
         BossBallMagnet = true,
         BossStepAssist = true,
         BossAvoidWalls = true,
-        AirTargetClosestFirst = false, -- false = strikt (Oni > Boss > Ring), true = dichtstbijzijnde vooruit
+        AirTargetClosestFirst = false,
         SkipAllCutscenes = true,
 
         -- System
@@ -85,27 +95,31 @@ return function(ctx)
     }
 
     local TUNING = {
-        -- Boss Ball Sweep, Wall-Avoid & Pacing (BossEventConfig / BossChaseController)
+        -- Boss Ball Sweep, Wall-Avoid & Pacing
         BossBallDetectRange = 54,
         BossBallMaxStep = 14,
         BossBallStepInterval = 0.05,
-        BossBallTouchRadius = 9.5,      -- RunCollect.Radius = 10
+        BossBallTouchRadius = 8.5,
         BossBallVisitedCooldown = 1.2,
         BossBallBackTolerance = 1.5,
-        BossBallMaxHeightDiff = 30,     -- RunCollect.Height = 12 + Lift = 5
+        BossBallMaxHeightDiff = 18,
         BossRunTimeout = 18,
         BossRunCooldown = 1.5,
-        BossRunTick = 0.05,
-        BossMoveToRefresh = 0.18,
-        BossNudgeStep = 14,
+        BossRunTick = 0.06,
+        BossMoveToRefresh = 0.14,
+        BossNudgeStep = 0,
         BossNudgeInterval = 0.05,
-        BossTargetWS = 100,             -- Override voor game WalkSpeed=36+SpeedLevel*4
-        BossHoverOffset = 5,            -- Boven Stampede HitHeight=3
-        BossLaneHalfWidth = 36,         -- Echte baan is Corridor=40 (80 studs breed!)
-        BossCorridorCenterX = -25.76,   -- Uit BossChaseController
-        BossWallRayDist = 18,
-        BossStuckJumpSec = 0.22,
+        BossTargetWS = 85,
+        BossHoverOffset = 0,
+        BossLaneHalfWidth = 36,
+        BossCorridorCenterX = -25.76,
+        BossWallRayDist = 26,
+        BossStuckJumpSec = 0.25,
         BossStuckAbortSec = 2.0,
+
+        -- Auto Collect Base Cash
+        AutoCollectInterval = 15,
+        AutoCollectMaxDist = 90,
 
         -- Auto Blast & Cutscene
         RevealSkipDelay = 0.15,
@@ -114,27 +128,57 @@ return function(ctx)
         BlastZoneCycleWait = 0.25,
         BlastZoneReturnMargin = 12,
 
-        -- Auto Wheel Spin (remote, no TP)
+        -- Auto Wheel Spin
         WheelSyncInterval = 30,
         WheelCapWarnSec = 15,
         WheelSpinTimeoutBase = 5,
 
-        -- Rewards / Oni Roll
+        -- Rewards / Oni Roll / Cases / Volcano Upgrades
         RewardCheckInterval = 60,
         DailyCheckInterval = 1800,
         OniRollCheckInterval = 3,
+        VolcanoCheckInterval = 6,
         PlaytimeThresholds = { 300, 900, 1800, 2700, 3600, 5100, 6600, 8400, 9900, 12300, 15000, 19800 },
 
         -- Event Modifier Tables
         ModMults = {
-            undead = 10, toxic = 9, lava = 8, volcano = 8, electric = 7.5,
-            hacker = 7, virus = 7, taco = 7, ghost = 5, shadow = 5,
-            rainbow = 4, void = 3, candy = 2.5, diamond = 2, gold = 1.5, golden = 1.5,
+            undead = 10,
+            toxic = 9,
+            volcanic = 8,
+            lava = 8,
+            volcano = 8,
+            electric = 7.5,
+            hacker = 7,
+            virus = 7,
+            taco = 7,
+            ghost = 5,
+            shadow = 5,
+            rainbow = 4,
+            void = 3,
+            candy = 2.5,
+            diamond = 2,
+            gold = 1.5,
+            golden = 1.5,
         },
         IgnoredModTokens = {
-            "boss", "oni", "wheel", "prop", "pet", "brainrot", "book",
-            "drop", "pickup", "part", "wall", "effect", "vfx", "fx", "ball", "fruit",
-            "training", "blastzone",
+            "boss",
+            "oni",
+            "wheel",
+            "prop",
+            "pet",
+            "brainrot",
+            "book",
+            "drop",
+            "pickup",
+            "part",
+            "wall",
+            "effect",
+            "vfx",
+            "fx",
+            "ball",
+            "fruit",
+            "training",
+            "blastzone",
         },
         StrictEventTokens = { "event", "storm", "zone", "mod" },
 
@@ -149,7 +193,7 @@ return function(ctx)
         if type(getgenv().MzD) ~= "table" then
             getgenv().MzD = {}
         end
-        getgenv().MzD_Version = 19
+        getgenv().MzD_Version = 21
         for k, v in pairs(defaultCfg) do
             if getgenv().MzD[k] == nil then
                 getgenv().MzD[k] = v
@@ -167,9 +211,13 @@ return function(ctx)
         x2Claims = 0,
         booksBought = 0,
         upgrades = 0,
+        volcanoUpgrades = 0,
+        cashCollectedCount = 0,
         rewardsClaimed = 0,
+        bossCasesOpened = 0,
         totalBlasts = 0,
         ringsHit = 0,
+        meteorsHit = 0,
         oniFruitsHit = 0,
         oniRollsDone = 0,
         chaseSkips = 0,
@@ -185,13 +233,16 @@ return function(ctx)
         activeFlightSeq = 0,
         blastInFlight = false,
         bossRunActive = false,
+        inEventZone = false,
         needsZoneReset = false,
         forceHardReset = false,
         pendingEventReturn = false,
         lastEventReason = nil,
         homeCF = nil,
+        lastTrainCF = nil,
         trainReturnCF = nil,
         eventReturnCF = nil,
+        lastReturnStatus = "—",
         isKicked = false,
         currentMode = "IDLE",
         trainZoneStatus = "Geen actieve zone",
@@ -211,11 +262,13 @@ return function(ctx)
         wheelStatus = "Laden...",
     }
 
-    local conns, restoreGameConns, ownerConns, cleanupHooks, uiSyncCallbacks, Hooks = {}, {}, {}, {}, {}, {}
+    local conns = {}
+    local restoreGameConns = {}
+    local ownerConns = {}
+    local cleanupHooks = {}
+    local uiSyncCallbacks = {}
+    local Hooks = {}
 
-    -- ==========================================
-    -- CENTRALIZED DIAGNOSTICS & LOGGING
-    -- ==========================================
     local Diagnostics = {
         logs = {},
         maxLogs = 50,
@@ -229,25 +282,24 @@ return function(ctx)
         local text = tostring(msg)
         local key = level .. "|" .. tag .. "|" .. text
         if key == Diagnostics.lastKey and #Diagnostics.logs > 0 then
-            Diagnostics.lastRepeat += 1
+            Diagnostics.lastRepeat = Diagnostics.lastRepeat + 1
             Diagnostics.logs[#Diagnostics.logs] = string.format("[%s][%s] %s (x%d)", level, tag, text, Diagnostics.lastRepeat + 1)
         else
             Diagnostics.lastKey = key
             Diagnostics.lastRepeat = 0
-            local line = string.format("[%s][%s] %s", level, tag, text)
-            table.insert(Diagnostics.logs, line)
+            table.insert(Diagnostics.logs, string.format("[%s][%s] %s", level, tag, text))
             if #Diagnostics.logs > Diagnostics.maxLogs then
                 table.remove(Diagnostics.logs, 1)
             end
         end
 
         if level == "ERR" then
-            Diagnostics.errorCount += 1
+            Diagnostics.errorCount = Diagnostics.errorCount + 1
             if Diagnostics.lastRepeat == 0 then
                 warn("[MzD] [" .. level .. "][" .. tag .. "] " .. text)
             end
         elseif level == "WARN" then
-            Diagnostics.warnCount += 1
+            Diagnostics.warnCount = Diagnostics.warnCount + 1
         end
     end
 
@@ -273,9 +325,6 @@ return function(ctx)
         return table.concat(out, "\n")
     end
 
-    -- ==========================================
-    -- SHARED RAYCAST / OVERLAP PARAMETERS
-    -- ==========================================
     local sharedRayParams = RaycastParams.new()
     sharedRayParams.FilterType = Enum.RaycastFilterType.Exclude
     local rayFilterBuf = {}
@@ -288,7 +337,9 @@ return function(ctx)
         table.clear(buf)
         if type(extra) == "table" then
             for _, inst in ipairs(extra) do
-                if inst then table.insert(buf, inst) end
+                if inst then
+                    table.insert(buf, inst)
+                end
             end
         elseif extra then
             table.insert(buf, extra)
@@ -306,9 +357,6 @@ return function(ctx)
         return sharedOverlapParams
     end
 
-    -- ==========================================
-    -- LIFECYCLE, WATCHDOG & SAFE CONNECTION TRACKING
-    -- ==========================================
     local function writeWatchdog(val)
         if cfg.UseWatchdog and writefile then
             pcall(writefile, "mzd_status.txt", tostring(val) .. "|" .. tostring(LocalPlayer.Name))
@@ -317,9 +365,13 @@ return function(ctx)
     writeWatchdog(os.time())
 
     local function bind(sig, fn, tag)
-        if not sig then return nil end
+        if not sig then
+            return nil
+        end
         local c = sig:Connect(function(...)
-            if not State.alive then return end
+            if not State.alive then
+                return
+            end
             if tag then
                 safeCall(tag, fn, ...)
             else
@@ -337,28 +389,32 @@ return function(ctx)
     end
 
     local function disableAndTrackConn(conn, extraList)
-        if not conn or not conn.Disable then return false end
-        local okState, stateVal = pcall(function() return conn.Enabled end)
+        if not conn or not conn.Disable then
+            return false
+        end
+        local okState, stateVal = pcall(function()
+            return conn.Enabled
+        end)
         if okState and stateVal == false then
             return false
         end
-        local okDis = pcall(conn.Disable, conn)
-        if okDis then
+        if pcall(conn.Disable, conn) then
             table.insert(restoreGameConns, conn)
-            if extraList then table.insert(extraList, conn) end
+            if extraList then
+                table.insert(extraList, conn)
+            end
             return true
         end
         return false
     end
 
-    -- ==========================================
-    -- SHARED BLAST ZONE RESOLUTION & CHECKS
-    -- ==========================================
     local cachedBlastPart = nil
     local lastBlastScanTick = 0
 
     local function getBlastPart()
-        if cachedBlastPart and cachedBlastPart.Parent then return cachedBlastPart end
+        if cachedBlastPart and cachedBlastPart.Parent then
+            return cachedBlastPart
+        end
         local zones = Workspace:FindFirstChild("Zones")
         local bz = zones and zones:FindFirstChild("BlastZone")
         local exact = bz and bz:FindFirstChild("BlastPart")
@@ -381,22 +437,30 @@ return function(ctx)
     end
 
     local function isPosInBlastZone(pos, margin)
-        if typeof(pos) ~= "Vector3" then return false end
+        if typeof(pos) ~= "Vector3" then
+            return false
+        end
         local bp = getBlastPart()
-        if not bp then return false end
+        if not bp then
+            return false
+        end
         local pad = margin or TUNING.BlastZoneReturnMargin
         local rel = bp.CFrame:PointToObjectSpace(pos)
         local half = bp.Size * 0.5
-        return math.abs(rel.X) <= (half.X + pad)
-            and math.abs(rel.Z) <= (half.Z + pad)
-            and math.abs(rel.Y) <= (half.Y + 30)
+        local withinX = math.abs(rel.X) <= (half.X + pad)
+        local withinZ = math.abs(rel.Z) <= (half.Z + pad)
+        local withinY = math.abs(rel.Y) <= (half.Y + 30)
+        return withinX and withinZ and withinY
     end
 
     local function isPlayerInBlastZone(posOverride)
-        if LocalPlayer:GetAttribute("InBlastZone") == true then return true end
-        if posOverride then return isPosInBlastZone(posOverride, TUNING.BlastZoneReturnMargin) end
-        local char = LocalPlayer.Character
-        local hrp = char and char:FindFirstChild("HumanoidRootPart")
+        if LocalPlayer:GetAttribute("InBlastZone") == true then
+            return true
+        end
+        if posOverride then
+            return isPosInBlastZone(posOverride, TUNING.BlastZoneReturnMargin)
+        end
+        local hrp = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
         return (hrp ~= nil) and isPosInBlastZone(hrp.Position, TUNING.BlastZoneReturnMargin)
     end
 
@@ -404,9 +468,6 @@ return function(ctx)
         cachedBlastPart = nil
     end)
 
-    -- ==========================================
-    -- REMOTES & MODULES
-    -- ==========================================
     local Rem = {}
     do
         local Blast = Remotes and Remotes:WaitForChild("Blast", 8)
@@ -473,6 +534,24 @@ return function(ctx)
         Rem.OniRoll = LuckyOni and LuckyOni:FindFirstChild("Roll")
         Rem.OniDone = LuckyOni and LuckyOni:FindFirstChild("Done")
 
+        local MeteorsRem = Remotes and Remotes:FindFirstChild("Meteors")
+        Rem.MeteorsSpawn = MeteorsRem and MeteorsRem:FindFirstChild("MeteorsSpawn")
+        Rem.MeteorHit = MeteorsRem and MeteorsRem:FindFirstChild("MeteorHit")
+        Rem.MeteorBuyUpgrade = MeteorsRem and MeteorsRem:FindFirstChild("BuyUpgrade")
+
+        local CasesRem = Remotes and Remotes:FindFirstChild("Cases")
+        Rem.CaseOpen = CasesRem and CasesRem:FindFirstChild("Open")
+
+        local FreePipi = Remotes and Remotes:FindFirstChild("FreePipi")
+        Rem.FreePipiState = FreePipi and FreePipi:FindFirstChild("FreePipiState")
+        Rem.ClaimPipi = FreePipi and FreePipi:FindFirstChild("ClaimPipi")
+
+        local OfflineRem = Remotes and Remotes:FindFirstChild("Offline")
+        Rem.OfflineReady = OfflineRem and OfflineRem:FindFirstChild("OfflineReady")
+        Rem.ClaimOffline = OfflineRem and OfflineRem:FindFirstChild("ClaimOffline")
+        Rem.ComeBackReady = OfflineRem and OfflineRem:FindFirstChild("ComeBackReady")
+        Rem.ComeBackClaim = OfflineRem and OfflineRem:FindFirstChild("ComeBackClaim")
+
         local EventsRem = Remotes and Remotes:FindFirstChild("Events")
         Rem.EvStarted = EventsRem and EventsRem:FindFirstChild("EventStarted")
         Rem.EvEnded = EventsRem and EventsRem:FindFirstChild("EventEnded")
@@ -489,9 +568,13 @@ return function(ctx)
 
     local Mods = {}
     local function tryRequire(modKey, parent, name, recursive)
-        if not parent then return end
+        if not parent then
+            return
+        end
         local inst = parent:FindFirstChild(name, recursive == true)
-        if not inst then return end
+        if not inst then
+            return
+        end
         local ok, loaded = pcall(require, inst)
         if ok then
             Mods[modKey] = loaded
@@ -512,6 +595,7 @@ return function(ctx)
             tryRequire("ChaseState", ccInst, "State", false)
         end
     end
+
     if SharedConfig then
         tryRequire("BookConfig", SharedConfig, "BookConfig", false)
         tryRequire("RebirthConfig", SharedConfig, "RebirthConfig", false)
@@ -520,15 +604,21 @@ return function(ctx)
         tryRequire("WheelConfig", SharedConfig, "WheelConfig", false)
         tryRequire("LuckyOniConfig", SharedConfig, "LuckyOniConfig", false)
         tryRequire("ModifierConfig", SharedConfig, "ModifierConfig", false)
+        tryRequire("VolcanoShopConfig", SharedConfig, "VolcanoShopConfig", false)
     end
 
     local function runStartupDiagnostics(requiredRemotes, requiredMods)
-        local missingRem, missingMod = {}, {}
+        local missingRem = {}
+        local missingMod = {}
         for _, name in ipairs(requiredRemotes or {}) do
-            if not Rem[name] then table.insert(missingRem, name) end
+            if not Rem[name] then
+                table.insert(missingRem, name)
+            end
         end
         for _, name in ipairs(requiredMods or {}) do
-            if not Mods[name] then table.insert(missingMod, name) end
+            if not Mods[name] then
+                table.insert(missingMod, name)
+            end
         end
         if #missingRem > 0 then
             logDiag("WARN", "Startup", "Missing remotes: " .. table.concat(missingRem, ", "))
@@ -544,19 +634,29 @@ return function(ctx)
 
     runStartupDiagnostics(
         {
-            "RequestBlastCharge", "BlastChargeStarted", "FireBlast",
-            "BlastReveal", "RevealComplete", "CollectCash", "UpgradeBrainrot",
-            "BuyBook", "DoRebirth", "ChaseVisualShow", "ChaseReady",
+            "RequestBlastCharge",
+            "BlastChargeStarted",
+            "FireBlast",
+            "BlastReveal",
+            "RevealComplete",
+            "CollectCash",
+            "UpgradeBrainrot",
+            "BuyBook",
+            "DoRebirth",
+            "ChaseVisualShow",
+            "ChaseReady",
         },
         {
-            "BlastClient", "RingsBar", "BookConfig", "RebirthConfig",
-            "BrainrotData", "BossEventConfig", "WheelConfig",
+            "BlastClient",
+            "RingsBar",
+            "BookConfig",
+            "RebirthConfig",
+            "BrainrotData",
+            "BossEventConfig",
+            "WheelConfig",
         }
     )
 
-    -- ==========================================
-    -- REVERSIBLE LOW-GFX & CLEANUP
-    -- ==========================================
     local lowGfxSaved = nil
     local lowGfxModified = false
 
@@ -567,10 +667,13 @@ return function(ctx)
             safeCall("LowGFX.set", Mods.LowGraphics.set, enable)
             return
         end
+
         if enable then
             if not lowGfxSaved then
                 local savedQual = nil
-                pcall(function() savedQual = settings().Rendering.QualityLevel end)
+                pcall(function()
+                    savedQual = settings().Rendering.QualityLevel
+                end)
                 lowGfxSaved = {
                     GlobalShadows = Lighting.GlobalShadows,
                     FogEnd = Lighting.FogEnd,
@@ -611,10 +714,14 @@ return function(ctx)
                     settings().Rendering.QualityLevel = lowGfxSaved.QualityLevel
                 end
                 for inst in pairs(lowGfxSaved.effects) do
-                    if inst and inst.Parent then inst.Enabled = true end
+                    if inst and inst.Parent then
+                        inst.Enabled = true
+                    end
                 end
                 for inst in pairs(lowGfxSaved.parts) do
-                    if inst and inst.Parent then inst.CastShadow = true end
+                    if inst and inst.Parent then
+                        inst.CastShadow = true
+                    end
                 end
             end)
             lowGfxSaved = nil
@@ -623,17 +730,24 @@ return function(ctx)
     end
 
     if cfg.Disable3D then
-        safeCall("Disable3D", function() RunService:Set3dRenderingEnabled(false) end)
+        safeCall("Disable3D", function()
+            RunService:Set3dRenderingEnabled(false)
+        end)
     end
+
     if cfg.LowGFX then
         task.defer(function()
-            if State.alive and cfg.LowGFX then applyLowGFX(true) end
+            if State.alive and cfg.LowGFX then
+                applyLowGFX(true)
+            end
         end)
     end
 
     local cleanupRan = false
     local function cleanupAll(setPaused)
-        if cleanupRan then return end
+        if cleanupRan then
+            return
+        end
         cleanupRan = true
         State.alive = false
 
@@ -642,16 +756,36 @@ return function(ctx)
         end
         table.clear(cleanupHooks)
 
-        if setPaused then writeWatchdog("PAUSED") end
-        if lowGfxModified then pcall(applyLowGFX, false) end
-        pcall(function() RunService:Set3dRenderingEnabled(true) end)
+        if setPaused then
+            writeWatchdog("PAUSED")
+        end
+        if lowGfxModified then
+            pcall(applyLowGFX, false)
+        end
+        pcall(function()
+            RunService:Set3dRenderingEnabled(true)
+        end)
 
-        for _, c in ipairs(conns) do pcall(function() c:Disconnect() end) end
+        for _, c in ipairs(conns) do
+            pcall(function()
+                c:Disconnect()
+            end)
+        end
         table.clear(conns)
-        for _, oc in pairs(ownerConns) do pcall(function() oc:Disconnect() end) end
+
+        for _, oc in pairs(ownerConns) do
+            pcall(function()
+                oc:Disconnect()
+            end)
+        end
         table.clear(ownerConns)
+
         for _, gc in ipairs(restoreGameConns) do
-            pcall(function() if gc.Enable then gc:Enable() end end)
+            pcall(function()
+                if gc.Enable then
+                    gc:Enable()
+                end
+            end)
         end
         table.clear(restoreGameConns)
     end
@@ -660,41 +794,71 @@ return function(ctx)
         getgenv().MzDHub_Cleanup = cleanupAll
     end
 
-    -- ==========================================
-    -- HELPERS & MULTI-EVENT PRIORITY
-    -- ==========================================
     local SUFFIXES = { "", "K", "M", "B", "T", "Qa", "Qi", "Sx", "Sp", "Oc", "No", "Dc" }
+
     local function fmtNum(n)
-        if type(n) ~= "number" or n ~= n then return "?" end
-        if n == 0 then return "0" end
+        if type(n) ~= "number" or n ~= n then
+            return "?"
+        end
+        if n == 0 then
+            return "0"
+        end
         local sign = ""
-        if n < 0 then sign = "-"; n = -n end
+        if n < 0 then
+            sign = "-"
+            n = -n
+        end
         local idx = 1
-        while n >= 1000 and idx < #SUFFIXES do n = n / 1000; idx = idx + 1 end
+        while n >= 1000 and idx < #SUFFIXES do
+            n = n / 1000
+            idx = idx + 1
+        end
         local s
-        if n >= 100 then s = string.format("%.0f", n)
-        elseif n >= 10 then s = string.format("%.1f", n)
-        else s = string.format("%.2f", n) end
+        if n >= 100 then
+            s = string.format("%.0f", n)
+        elseif n >= 10 then
+            s = string.format("%.1f", n)
+        else
+            s = string.format("%.2f", n)
+        end
         return sign .. s .. SUFFIXES[idx]
     end
 
     local function fmtTime(sec)
         sec = math.max(0, math.floor(sec or 0))
-        return string.format("%02d:%02d:%02d", math.floor(sec / 3600), math.floor((sec % 3600) / 60), sec % 60)
+        local h = math.floor(sec / 3600)
+        local m = math.floor((sec % 3600) / 60)
+        local s = sec % 60
+        return string.format("%02d:%02d:%02d", h, m, s)
     end
 
     local function fmtMmSs(sec)
-        if sec == nil then return "MAX" end
+        if sec == nil then
+            return "MAX"
+        end
         sec = math.max(0, math.floor(tonumber(sec) or 0))
-        return string.format("%02d:%02d", math.floor(sec / 60), sec % 60)
+        local m = math.floor(sec / 60)
+        local s = sec % 60
+        return string.format("%02d:%02d", m, s)
     end
 
     local function getServerNow()
-        local ok, t = pcall(function() return Workspace:GetServerTimeNow() end)
-        return (ok and type(t) == "number") and t or os.time()
+        local ok, t = pcall(function()
+            return Workspace:GetServerTimeNow()
+        end)
+        if ok and type(t) == "number" then
+            return t
+        end
+        return os.time()
     end
 
-    local modTracker = { name = nil, mult = 0, endsAt = 0, source = nil, sourceInst = nil }
+    local modTracker = {
+        name = nil,
+        mult = 0,
+        endsAt = 0,
+        source = nil,
+        sourceInst = nil,
+    }
 
     local function isBossActive()
         return ReplicatedStorage:GetAttribute("BossActive") == true
@@ -706,27 +870,45 @@ return function(ctx)
 
     local function getAttrRemaining(attrName, nowOverride)
         local e = tonumber(ReplicatedStorage:GetAttribute(attrName)) or 0
-        if e <= 0 then return 0 end
-        return math.max(0, e - (nowOverride or getServerNow()))
+        if e <= 0 then
+            return 0
+        end
+        local now = nowOverride or getServerNow()
+        return math.max(0, e - now)
     end
 
-    local function isCandyStormActive(nowOverride) return getAttrRemaining("CandyStormEnds", nowOverride) > 0 end
-    local function isDiscoActive(nowOverride) return getAttrRemaining("DiscoEnds", nowOverride) > 0 end
-    local function isBaldActive(nowOverride) return getAttrRemaining("BaldEnds", nowOverride) > 0 end
+    local function isCandyStormActive(n)
+        return getAttrRemaining("CandyStormEnds", n) > 0
+    end
+
+    local function isDiscoActive(n)
+        return getAttrRemaining("DiscoEnds", n) > 0
+    end
+
+    local function isBaldActive(n)
+        return getAttrRemaining("BaldEnds", n) > 0
+    end
 
     local function isHighModActive(nowOverride)
         local now = nowOverride or getServerNow()
         if modTracker.name and (tonumber(modTracker.endsAt) or 0) > now then
-            return modTracker.mult >= (tonumber(cfg.ModifierMinMult) or 7)
+            local minMult = tonumber(cfg.ModifierMinMult) or 7
+            return modTracker.mult >= minMult
         end
         return false
     end
 
     local function getActiveEventReason(nowOverride)
         local now = nowOverride or getServerNow()
-        if cfg.AutoBossEvent and isBossActive() then return "BOSS EVENT" end
-        if cfg.AutoOniEvent and isLuckyOniActive() then return "LUCKY ONI" end
-        if cfg.AutoCandyStorm and isCandyStormActive(now) then return "CANDY STORM" end
+        if cfg.AutoBossEvent and isBossActive() then
+            return "BOSS EVENT"
+        end
+        if cfg.AutoOniEvent and isLuckyOniActive() then
+            return "LUCKY ONI"
+        end
+        if cfg.AutoCandyStorm and isCandyStormActive(now) then
+            return "CANDY STORM"
+        end
         if cfg.AutoModifierEvents and isHighModActive(now) then
             return string.upper(tostring(modTracker.name)) .. " " .. tostring(modTracker.mult) .. "X"
         end
