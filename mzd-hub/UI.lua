@@ -1,7 +1,7 @@
 -- =====================================================================
---  MzD Hub v4.0 | UI.lua (Crystal-Obsidian Polish)
+--  MzD Hub v4.1 | UI.lua (Crystal-Obsidian Polish)
 --  Glass-depth layout, sliding tab indicator, live event badges,
---  viewport auto-scaling, hover/feedback tweens & full v4.0 controls.
+--  viewport auto-scaling, hover/feedback tweens & full v4.1 controls.
 -- =====================================================================
 return function(ctx)
     local ReplicatedStorage = ctx.ReplicatedStorage
@@ -303,7 +303,7 @@ return function(ctx)
         vpPill.BorderSizePixel = 0
         addCorner(vpPill, 5)
         addStroke(vpPill, C.BorderHi, 1, 0.35)
-        mkLabel(vpPill, "v4.0", UDim2.fromScale(1, 1), nil, Enum.Font.Code, 10, C.Cyan, Enum.TextXAlignment.Center)
+        mkLabel(vpPill, "v4.1", UDim2.fromScale(1, 1), nil, Enum.Font.Code, 10, C.Cyan, Enum.TextXAlignment.Center)
 
         local diagPill = Instance.new("TextButton", topbar)
         diagPill.Size = UDim2.fromOffset(50, 22)
@@ -724,9 +724,11 @@ return function(ctx)
             mkToggle(pageTrain, "Auto Collect Base Cash", "Int slots automatisch nabij base (buiten events)", "AutoCollectCash", 4)
             mkToggle(pageTrain, "Auto Claim Rewards (All)", "Playtime, Daily, FreePipi, Offline & ComeBack", "AutoClaimRewards", 5)
             mkToggle(pageTrain, "Auto Open Boss Cases", "Opent BossCase in batches van max 20 (buiten vlucht)", "AutoOpenBossCases", 6)
+            mkToggle(pageTrain, "Auto Brain Potion (Bonus Zone)", "Activeert X2BrainPotion bij actieve multiplier TrainingZone", "AutoBrainPotionInZone", 7)
+            mkToggle(pageTrain, "Auto Cash Potion (Alles opmaken)", "Maakt alle X2CashPotion op + activeert elke nieuwe direct", "AutoCashPotionAll", 8)
 
             local collectingBtn, collectBtnSeq = false, 0
-            mkBtn(pageTrain, "Collect All Cash Nu", C.BtnTeal, 7, function(b, st)
+            mkBtn(pageTrain, "Collect All Cash Nu", C.BtnTeal, 9, function(b, st)
                 if collectingBtn then return end
                 collectingBtn = true
                 collectBtnSeq += 1
@@ -746,7 +748,7 @@ return function(ctx)
                 end)
             end)
 
-            local slotsCard = mkCard(pageTrain, 20, 8)
+            local slotsCard = mkCard(pageTrain, 20, 10)
             slotsCard.AutomaticSize = Enum.AutomaticSize.Y
             local scP = Instance.new("UIPadding", slotsCard)
             scP.PaddingTop = UDim.new(0, 8)
@@ -836,9 +838,9 @@ return function(ctx)
             bossInfoLbl.TextTruncate = Enum.TextTruncate.AtEnd
         end
 
-        -- TAB 4: STATS & DEBUG
+-- TAB 4: STATS & DEBUG
         local pageSystem = createTab("Stats & Debug", 0.75, 0.25)
-        local statTimeVal, statZoneVal, statInvVal
+        local statTimeVal, statZoneVal, statInvVal, statPotVal
         local stBlasts, stBlastsSub, stRings, stBoss, stBossSub, stOni, stOniSub, stX2, stBooks, stRewards, stRewardsSub, stSkips, copyBtn, formatActiveMod
         do
             local infoStrip = mkCard(pageSystem, 48, 1)
@@ -852,9 +854,10 @@ return function(ctx)
                 v.TextTruncate = Enum.TextTruncate.AtEnd
                 return v
             end
-            statTimeVal = mkCell(0.00, 0.25, "SESSIEDUUR")
-            statZoneVal = mkCell(0.25, 0.45, "TRAININGZONE")
-            statInvVal = mkCell(0.70, 0.30, "INVENTORY")
+            statTimeVal = mkCell(0.00, 0.22, "SESSIEDUUR")
+            statZoneVal = mkCell(0.22, 0.34, "TRAININGZONE")
+            statInvVal = mkCell(0.56, 0.22, "INVENTORY")
+            statPotVal = mkCell(0.78, 0.22, "POTIONS")
 
             local gridHolder = Instance.new("Frame", pageSystem)
             gridHolder.Size = UDim2.new(1, -2, 0, 112)
@@ -913,7 +916,7 @@ return function(ctx)
                 local bHp = tonumber(ReplicatedStorage:GetAttribute("BossHP")) or 0
                 local bMax = tonumber(ReplicatedStorage:GetAttribute("BossMaxHP")) or 0
                 local lines = {
-                    "=== MzD Hub v4.0 Rapport ===",
+                    "=== MzD Hub v4.1 Rapport ===",
                     string.format("User: %s | Duur: %s | Modus: %s | HomeCF: %s | LastTrainCF: %s | Ret: %s (pend=%s, lastEv=%s)",
                         LocalPlayer.Name, fmtTime(os.time() - State.startTime), State.currentMode,
                         State.homeCF and "OK" or "nil", State.lastTrainCF and "OK" or "nil",
@@ -927,8 +930,9 @@ return function(ctx)
                         tonumber(LocalPlayer:GetAttribute("LuckyOniRolls")) or 0, tonumber(LocalPlayer:GetAttribute("LuckyOniProgress")) or 0, State.oniFruitsHit, State.oniRollsDone or 0),
                     string.format("Wheel: %s | Spins:%d | Free:%d/%d | Timer:%s | Golden:%s | Sessie:%d",
                         State.wheelStatus, State.wheelSpins, State.wheelFreeHeld, State.wheelMaxFree, fmtMmSs(State.wheelTimeLeft), tostring(State.wheelGoldenActive), State.wheelTotalSpins),
-                    string.format("Boek: %s | Gekocht:%d | X2:%d | Rewards:%d | CashSlots:%d | Upgrades:%d | Base:%d/%d",
-                        State.bestBook, State.booksBought, State.x2Claims, State.rewardsClaimed, State.cashCollectedCount or 0, State.upgrades, State.maxedCount, State.placedCount),
+                    string.format("Boek: %s | Gekocht:%d | X2:%d | Rewards:%d | CashSlots:%d | Upgrades:%d | Base:%d/%d | Potions(B:%d C:%d)",
+                        State.bestBook, State.booksBought, State.x2Claims, State.rewardsClaimed, State.cashCollectedCount or 0, State.upgrades, State.maxedCount, State.placedCount,
+                        State.brainPotionsUsed or 0, State.cashPotionsUsed or 0),
                     string.format("Blasts:%d | Ringen:%d | Meteors:%d (Owned:%s VolcUp:%d) | BossCases:%d | Skips:%d",
                         State.totalBlasts, State.ringsHit, State.meteorsHit or 0, tostring(LocalPlayer:GetAttribute("Meteors") or 0), State.volcanoUpgrades or 0, State.bossCasesOpened or 0, State.chaseSkips),
                     string.format("BossRuns:%d | BossBallen:%d (G:%d L:%d D:%d) HP:%s/%s",
@@ -980,18 +984,18 @@ return function(ctx)
         liveDot.BorderSizePixel = 0
         addCorner(liveDot, 3)
 
-        local footerStatus = mkLabel(footer, "v4.0 · Live", UDim2.fromOffset(68, 24), UDim2.new(1, -72, 0, 0), Enum.Font.Code, 9, C.Muted)
+        local footerStatus = mkLabel(footer, "v4.1 · Live", UDim2.fromOffset(68, 24), UDim2.new(1, -72, 0, 0), Enum.Font.Code, 9, C.Muted)
 
         selectTab("Train & Base", true)
 
-        UI = {
+UI = {
             sg = sg, winWrap = winWrap, modeDot = modeDot, modeLbl = modeLbl, modeStroke = modeStroke, miniDot = miniDot, miniStroke = miniStroke, miniGlow = miniGlow,
             glowHalo = glowHalo, bgGr = bgGr, liveDot = liveDot, footerStatus = footerStatus, diagDot = diagDot, diagLbl = diagLbl, diagStroke = diagStroke,
             kpiRbVal = kpiRbVal, kpiRbSub = kpiRbSub, kpiBpVal = kpiBpVal, kpiBpBar = kpiBpBar, kpiBaseVal = kpiBaseVal, kpiBaseBar = kpiBaseBar,
             kpiBookVal = kpiBookVal, kpiBookSub = kpiBookSub, eventHdr = eventHdr, eventInfoLbl = eventInfoLbl, eventCardStroke = eventCardStroke, evBadges = evBadges,
             wheelHdr = wheelHdr, wheelInfoLbl = wheelInfoLbl, wheelCardStroke = wheelCardStroke, slotsLbl = slotsLbl, bossInfoLbl = bossInfoLbl,
             pageTrain = pageTrain, pageEvents = pageEvents, pageBlast = pageBlast, pageSystem = pageSystem,
-            statTimeVal = statTimeVal, statZoneVal = statZoneVal, statInvVal = statInvVal,
+            statTimeVal = statTimeVal, statZoneVal = statZoneVal, statInvVal = statInvVal, statPotVal = statPotVal,
             stBlasts = stBlasts, stBlastsSub = stBlastsSub, stRings = stRings, stBoss = stBoss, stBossSub = stBossSub,
             stOni = stOni, stOniSub = stOniSub, stX2 = stX2, stBooks = stBooks,
             stRewards = stRewards, stRewardsSub = stRewardsSub, stSkips = stSkips, copyBtn = copyBtn,
@@ -1158,7 +1162,7 @@ return function(ctx)
                         State.bossCasesOpened or 0,
                         State.meteorsHit or 0
                     ))
-                elseif UI.pageSystem.Visible then
+elseif UI.pageSystem.Visible then
                     local invC = tonumber(LocalPlayer:GetAttribute("InventoryCount")) or 0
                     local invM = tonumber(LocalPlayer:GetAttribute("InventoryMax")) or 0
                     setTxt(UI.statTimeVal, fmtTime(os.time() - State.startTime))
@@ -1170,6 +1174,7 @@ return function(ctx)
                         setTxt(UI.statInvVal, string.format("%d / %d", invC, invM))
                         setColor(UI.statInvVal, "TextColor3", C.Text)
                     end
+                    setTxt(UI.statPotVal, string.format("B:%d · C:%d", State.brainPotionsUsed or 0, State.cashPotionsUsed or 0))
                     setTxt(UI.stBlasts, tostring(State.totalBlasts))
                     setTxt(UI.stBlastsSub, string.format("Met:%d", State.meteorsHit or 0))
                     setTxt(UI.stRings, tostring(State.ringsHit))

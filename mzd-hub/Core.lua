@@ -1,5 +1,5 @@
 -- =====================================================================
---  MzD Hub v4.0 | Core.lua
+--  MzD Hub v4.1 | Core.lua
 --  Services, config, tuning, state, diagnostics, shared ray params,
 --  BlastZone helpers, cleanup registry, remotes, modules & LowGFX.
 -- =====================================================================
@@ -61,6 +61,8 @@ return function(ctx)
         AutoCollectCash = true,
         AutoClaimRewards = true,
         AutoOpenBossCases = true,
+        AutoBrainPotionInZone = true,
+        AutoCashPotionAll = true,
 
         -- Events tab
         AutoBossEvent = true,
@@ -215,6 +217,9 @@ return function(ctx)
         cashCollectedCount = 0,
         rewardsClaimed = 0,
         bossCasesOpened = 0,
+        brainPotionsUsed = 0,
+        cashPotionsUsed = 0,
+        bonusTrainZoneActive = false,
         totalBlasts = 0,
         ringsHit = 0,
         meteorsHit = 0,
@@ -510,10 +515,16 @@ return function(ctx)
         Rem.TrainEquipBook = Training and Training:FindFirstChild("EquipBook")
         Rem.ShowX2Button = Training and Training:FindFirstChild("ShowX2Button")
         Rem.ClaimX2Bonus = Training and Training:FindFirstChild("ClaimX2Bonus")
-        Rem.BuyBook = (Training and Training:FindFirstChild("BuyBook"))
-            or (Shops and Shops:FindFirstChild("BuyBook"))
+        Rem.BuyBook = (Shops and Shops:FindFirstChild("BuyBook"))
+            or (Training and Training:FindFirstChild("BuyBook"))
             or (Remotes and Remotes:FindFirstChild("BuyBook", true))
-        Rem.BookShopResult = Remotes and Remotes:FindFirstChild("BookShopResult", true)
+        Rem.BookShopResult = (Shops and Shops:FindFirstChild("BookShopResult"))
+            or (Remotes and Remotes:FindFirstChild("BookShopResult", true))
+
+        local Boosts = Remotes and Remotes:FindFirstChild("Boosts")
+        Rem.BoostSync = Boosts and Boosts:FindFirstChild("BoostSync")
+        Rem.ActivateBoost = Boosts and Boosts:FindFirstChild("ActivateBoost")
+        Rem.BoostMessage = Boosts and Boosts:FindFirstChild("BoostMessage")
 
         local Rebirth = Remotes and Remotes:FindFirstChild("Rebirth")
         Rem.DoRebirth = Rebirth and Rebirth:FindFirstChild("DoRebirth")

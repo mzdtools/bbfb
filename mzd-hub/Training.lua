@@ -1,9 +1,10 @@
 -- =====================================================================
---  MzD Hub v4.0 | Training.lua
---  Book Training, Bonus TrainingZone TP, Auto Rebirth, Base Auto-Max
---  & Auto Collect Base Cash (only when near base floor outside events).
+--  MzD Hub v4.1 | Training.lua
+--  Book Training (BookShopClient/BookConfig match), Bonus TrainingZone TP,
+--  Auto Rebirth, Base Auto-Max & Auto Collect Base Cash.
 -- =====================================================================
 return function(ctx)
+    local HttpService = game:GetService("HttpService")
     local Workspace = ctx.Workspace
     local LocalPlayer = ctx.LocalPlayer
     local PlayerGui = ctx.PlayerGui
@@ -63,10 +64,9 @@ return function(ctx)
         return true
     end
 
-    -- 1. BOOK TRAINING
+    -- 1. BOOK TRAINING (exact match met BookShopClient / BookConfig)
     local equipBestBookNow, isHoldingBook, invalidateBookSync
     do
-        local bookScoreCache = {}
         local catalogBooks = nil
         local failedBookTry = {}
         local lastBookBuyTick = 0
@@ -75,6 +75,8 @@ return function(ctx)
         local lastEquipAttemptTick = 0
         local equipRetryCount = 0
         local lastEquipBookKey = nil
+        local lastShopEquipTick = 0
+        local lastShopEquipId = nil
         local lastRemoteSyncTick = 0
         local lastRemoteSyncBook = nil
         local lastRemoteSyncChar = nil
@@ -88,9 +90,11 @@ return function(ctx)
                 State.lastSyncedBook = nil
                 lastRemoteSyncBook = nil
                 lastRemoteSyncChar = nil
+                lastShopEquipId = nil
             end
             equipRetryCount = 0
             lastEquipAttemptTick = 0
+            lastShopEquipTick = 0
         end
 
         local function getBookData(bookId)
@@ -101,7 +105,8 @@ return function(ctx)
                 if Mods.BookConfig.Get then
                     return Mods.BookConfig:Get(bookId)
                 elseif type(Mods.BookConfig) == "table" then
-                    return Mods.BookConfig[bookId] end
+                    return Mods.BookConfig[bookId]
+                end
                 return nil
             end)
             if ok and type(data) == "table" then
@@ -110,53 +115,177 @@ return function(ctx)
             return nil
         end
 
-        local function getBookScore(tool)
-            local bookId = tool:GetAttribute("BookId")
-            if bookId and bookScoreCache[bookId] then
-                return bookScoreCache[bookId]
+        local function scoreBookData(data, orderIdx)
+            if type(data) ~= "table" then
+                return 0, 0, 0, orderIdx or 0
             end
-            local score = 0
-            local data = getBookData(bookId)
-            if data then
-                score = tonumber(data.Multiplier)
-                    or tonumber(data.Power)
-                    or tonumber(data.Gain)
-                    or tonumber(data.BrainPower)
-                    or tonumber(data.Rate)
-                    or tonumber(data.Price)
-                    or tonumber(data.Cost)
-                    or tonumber(data.Order)
-                    or tonumber(data.Tier)
-                    or 0
-                if bookId and score > 0 then
-                    bookScoreCache[bookId] = score
-                end
-            end
-            if score <= 0 then
-                score = tonumber(tool:GetAttribute("Multiplier"))
-                    or tonumber(tool:GetAttribute("Power"))
-                    or tonumber(tool:GetAttribute("Tier"))
-                    or tonumber(string.match(tostring(bookId or tool.Name), "%d+"))
-                    or 1
-            end
-            return score
+            local bpSec = tonumber(data.BrainPowerPerSec) or 0
+            local iq = tonumber(data.IQ) or 0
+            local cost = tonumber(data.Cost) or 0
+            local primary = bpSec > 0 and bpSec or (iq > 0 and iq or (cost > 0 and cost or (orderIdx or 0)))
+            return primary, iq, cost, orderIdx or 0
         end
+
+        local function isBetterBook(a, b)
+            if not b then
+                return true
+            end
+            if a.score ~= b.score then return a.score > b.score end
+            if a.iq ~= b.iq then return a.iq > b.iq end
+            if a.cost ~= b.cost then return a.cost > b.cost end
+            return a.orderIdx > b.orderIdx
+        end
+
+        local function makeEntry(bookId, data, orderIdx)
+            local score, iq, cost, idx = scoreBookData(data, orderIdx)
+            if score == 0 then
+                score = tonumber(string.match(tostring(bookId), "%d+")) or 0
+            end
+            local retired = (type(data) == "table" and data.Retired == true)
+            local robuxProd = type(data) == "table" and (tonumber(data.RobuxProductId) or 0) or 0
+            local isRobuxOnly = (type(data) == "table" and (data.IsRobux == true or data.RobuxOnly == true))
+                or (bookId == "ExclusiveGemBook")
+                or (cost <= 0 and robuxProd > 0)
+            local reqRb = type(data) == "table" and (tonumber(data.RequiredRebirths) or tonumber(data.Rebirths) or tonumber(data.RebirthReq) or 0) or 0
+            return {
+                id = tostring(bookId),
+                score = score,
+                iq = iq,
+                cost = cost,
+                orderIdx = idx,
+                reqRb = reqRb,
+                buyable = (not retired) and (not isRobuxOnly) and (cost >= 0),
+            }
+        end
+
+        local function getCatalogBooks()
+            if catalogBooks and #catalogBooks > 0 then
+                return catalogBooks
+            end
+            if not Mods.BookConfig then
+                return {}
+            end
+            local list = {}
+            local seen = {}
+            safeCall("Training.BookCatalog", function()
+                local order = nil
+                if Mods.BookConfig.GetShopOrder then
+                    order = Mods.BookConfig:GetShopOrder()
+                end
+                if type(order) == "table" and #order > 0 then
+                    for idx, bookId in ipairs(order) do
+                        local idStr = tostring(bookId)
+                        local info = getBookData(bookId)
+                        if info and not seen[idStr] then
+                            seen[idStr] = true
+                            table.insert(list, makeEntry(idStr, info, idx))
+                        end
+                    end
+                elseif type(Mods.BookConfig) == "table" then
+                    for id, info in pairs(Mods.BookConfig) do
+                        if type(info) == "table" and (info.BrainPowerPerSec ~= nil or info.Cost ~= nil) then
+                            local idStr = tostring(id)
+                            if not seen[idStr] then
+                                seen[idStr] = true
+                                table.insert(list, makeEntry(idStr, info, 0))
+                            end
+                        end
+                    end
+                end
+            end)
+            table.sort(list, isBetterBook)
+            if #list > 0 then
+                catalogBooks = list
+            end
+            return list
+        end
+
+local lastOwnedJson = nil
+        local cachedOwnedFromAttr = {}
 
         local function getOwnedBookSet()
             local owned = {}
+            local equippedAttr = LocalPlayer:GetAttribute("EquippedBook")
+            if type(equippedAttr) == "string" and equippedAttr ~= "" then
+                owned[equippedAttr] = true
+            end
+            local rawOwned = LocalPlayer:GetAttribute("OwnedBooks")
+            if type(rawOwned) == "string" and rawOwned ~= "" then
+                if rawOwned ~= lastOwnedJson then
+                    lastOwnedJson = rawOwned
+                    table.clear(cachedOwnedFromAttr)
+                    local ok, arr = pcall(function()
+                        return HttpService:JSONDecode(rawOwned)
+                    end)
+                    if ok and type(arr) == "table" then
+                        for _, id in ipairs(arr) do
+                            if type(id) == "string" and id ~= "" then
+                                cachedOwnedFromAttr[id] = true
+                            end
+                        end
+                    end
+                end
+                for id in pairs(cachedOwnedFromAttr) do
+                    owned[id] = true
+                end
+            else
+                lastOwnedJson = rawOwned
+                table.clear(cachedOwnedFromAttr)
+            end
             local function mark(c)
                 if not c then
                     return
                 end
                 for _, it in ipairs(c:GetChildren()) do
                     if it:IsA("Tool") and it:GetAttribute("IsBookTool") then
-                        owned[tostring(it:GetAttribute("BookId") or it.Name)] = true
+                        local bid = it:GetAttribute("BookId") or it.Name
+                        owned[tostring(bid)] = true
                     end
                 end
             end
             mark(LocalPlayer.Character)
             mark(LocalPlayer:FindFirstChild("Backpack"))
             return owned
+        end
+
+        local function findBookToolById(targetId)
+            local char = LocalPlayer.Character
+            local bp = LocalPlayer:FindFirstChild("Backpack")
+            local function findIn(c)
+                if not c then
+                    return nil
+                end
+                for _, it in ipairs(c:GetChildren()) do
+                    if it:IsA("Tool") and it:GetAttribute("IsBookTool") then
+                        if tostring(it:GetAttribute("BookId") or it.Name) == targetId then
+                            return it
+                        end
+                    end
+                end
+                return nil
+            end
+            return findIn(char) or findIn(bp)
+        end
+
+        local function findBestOwnedEntry(ownedSet)
+            local best = nil
+            local checked = {}
+            for _, entry in ipairs(getCatalogBooks()) do
+                checked[entry.id] = true
+                if ownedSet[entry.id] and isBetterBook(entry, best) then
+                    best = entry
+                end
+            end
+            for idStr in pairs(ownedSet) do
+                if not checked[idStr] then
+                    local info = getBookData(idStr)
+                    local entry = makeEntry(idStr, info, 0)
+                    if isBetterBook(entry, best) then
+                        best = entry
+                    end
+                end
+            end
+            return best
         end
 
         isHoldingBook = function()
@@ -170,28 +299,6 @@ return function(ctx)
                 end
             end
             return false
-        end
-
-        local function findBestBookTool()
-            local bestTool = nil
-            local bestScore = -math.huge
-            local function scan(c)
-                if not c then
-                    return
-                end
-                for _, item in ipairs(c:GetChildren()) do
-                    if item:IsA("Tool") and item:GetAttribute("IsBookTool") then
-                        local sc = getBookScore(item)
-                        if sc > bestScore then
-                            bestScore = sc
-                            bestTool = item
-                        end
-                    end
-                end
-            end
-            scan(LocalPlayer.Character)
-            scan(LocalPlayer:FindFirstChild("Backpack"))
-            return bestTool, bestScore
         end
 
         equipBestBookNow = function()
@@ -214,7 +321,7 @@ return function(ctx)
                 lastEquipAttemptTick = 0
                 return
             end
-            if not State.trainReturnCF then
+            if not State.trainReturnCF and (not State.homeCF or (hrp.Position - State.homeCF.Position).Magnitude <= 90) then
                 State.lastTrainCF = CFrame.new(hrp.Position)
             end
 
@@ -234,14 +341,31 @@ return function(ctx)
                 lastEquipAttemptTick = 0
             end
 
-            local bestTool = findBestBookTool()
-            if not bestTool then
+            local ownedSet = getOwnedBookSet()
+            local bestEntry = findBestOwnedEntry(ownedSet)
+            if not bestEntry then
                 State.bestBook = "Geen boek"
                 return
             end
-            local bookId = bestTool:GetAttribute("BookId")
-            local bookKey = tostring(bookId or bestTool.Name)
+            local bookKey = bestEntry.id
             State.bestBook = bookKey
+
+            local equippedAttr = LocalPlayer:GetAttribute("EquippedBook")
+            if Rem.ShopEquipBook and equippedAttr ~= bookKey then
+                if lastShopEquipId ~= bookKey or (now - lastShopEquipTick) >= EQUIP_MIN_COOLDOWN then
+                    lastShopEquipId = bookKey
+                    lastShopEquipTick = now
+                    safeCall("Training.ShopEquipBook", function()
+                        Rem.ShopEquipBook:FireServer(bookKey)
+                    end)
+                    return
+                end
+            end
+
+            local bestTool = findBookToolById(bookKey)
+            if not bestTool then
+                return
+            end
 
             if lastEquipBookKey ~= bookKey then
                 lastEquipBookKey = bookKey
@@ -272,122 +396,54 @@ return function(ctx)
             end
 
             equipRetryCount = 0
-            if bookId and State.lastSyncedBook ~= bookId then
-                local sameBook = (lastRemoteSyncBook == bookId and lastRemoteSyncChar == char)
+            if State.lastSyncedBook ~= bookKey then
+                local sameBook = (lastRemoteSyncBook == bookKey and lastRemoteSyncChar == char)
                 if sameBook and (now - lastRemoteSyncTick) < REMOTE_SYNC_COOLDOWN then
                     return
                 end
-                State.lastSyncedBook = bookId
-                lastRemoteSyncBook = bookId
+                State.lastSyncedBook = bookKey
+                lastRemoteSyncBook = bookKey
                 lastRemoteSyncChar = char
                 lastRemoteSyncTick = now
                 if Rem.TrainEquipBook then
                     safeCall("Training.TrainEquipBook", function()
-                        Rem.TrainEquipBook:FireServer(bookId)
+                        Rem.TrainEquipBook:FireServer(bookKey)
                     end)
                 elseif Rem.ShopEquipBook then
                     safeCall("Training.ShopEquipBook", function()
-                        Rem.ShopEquipBook:FireServer(bookId)
+                        Rem.ShopEquipBook:FireServer(bookKey)
                     end)
                 end
             end
-        end
-
-        local function getCatalogBooks()
-            if catalogBooks and #catalogBooks > 0 then
-                return catalogBooks
-            end
-            if not Mods.BookConfig then
-                return {}
-            end
-            local list = {}
-            local sourceTbl = nil
-            safeCall("Training.BookCatalog", function()
-                if Mods.BookConfig.GetAll then
-                    sourceTbl = Mods.BookConfig:GetAll()
-                elseif type(Mods.BookConfig.Books) == "table" then
-                    sourceTbl = Mods.BookConfig.Books
-                elseif type(Mods.BookConfig.Items) == "table" then
-                    sourceTbl = Mods.BookConfig.Items
-                elseif type(Mods.BookConfig) == "table" then
-                    sourceTbl = Mods.BookConfig
-                end
-            end)
-            if type(sourceTbl) == "table" then
-                for id, data in pairs(sourceTbl) do
-                    if type(data) == "table" and (data.Price or data.Cost or data.Multiplier or data.Power or data.BrainPower) then
-                        local realId = data.Id or data.BookId or id
-                        local price = tonumber(data.Price) or tonumber(data.Cost) or 0
-                        local score = tonumber(data.Multiplier)
-                            or tonumber(data.Power)
-                            or tonumber(data.Gain)
-                            or tonumber(data.BrainPower)
-                            or tonumber(data.Order)
-                            or tonumber(data.Tier)
-                            or price
-                        local reqRb = tonumber(data.RequiredRebirths) or tonumber(data.Rebirths) or tonumber(data.RebirthReq) or 0
-                        local curType = tostring(data.Currency or data.CostType or data.PriceType or "")
-                        if price > 0 and not data.RobuxPrice and not data.IsRobux and not data.GamepassId then
-                            table.insert(list, {
-                                id = realId,
-                                price = price,
-                                score = score,
-                                reqRb = reqRb,
-                                curType = curType,
-                            })
-                        end
-                    end
-                end
-                table.sort(list, function(a, b)
-                    if a.score ~= b.score then
-                        return a.score > b.score
-                    end
-                    return a.price > b.price
-                end)
-            end
-            if #list > 0 then
-                catalogBooks = list
-            end
-            return list
         end
 
         local function tryAutoBuyBestBook()
             if not (State.alive and cfg.AutoBookTrain and Rem.BuyBook) then
                 return
             end
-            if os.clock() - lastBookBuyTick < 2.5 then
+            if (os.clock() - lastBookBuyTick) < 2.5 then
                 return
             end
             local list = getCatalogBooks()
             if #list == 0 then
                 return
             end
-            local owned = getOwnedBookSet()
-            local _, curBestScore = findBestBookTool()
+            local ownedSet = getOwnedBookSet()
+            local bestOwned = findBestOwnedEntry(ownedSet)
             local curRb = tonumber(LocalPlayer:GetAttribute("Rebirths")) or 0
             local cash = tonumber(LocalPlayer:GetAttribute("Cash")) or 0
-            local bp = tonumber(LocalPlayer:GetAttribute("BrainPower")) or 0
 
             for _, book in ipairs(list) do
-                local idStr = tostring(book.id)
-                if not owned[idStr] and book.score > (curBestScore or 0) and curRb >= book.reqRb then
-                    local lc = string.lower(book.curType)
-                    local isBpCurrency = string.find(lc, "brain", 1, true) or string.find(lc, "power", 1, true)
-                    local isCashCurrency = string.find(lc, "cash", 1, true) or string.find(lc, "coin", 1, true) or string.find(lc, "money", 1, true)
-                    local canAfford = false
-                    if isBpCurrency then
-                        canAfford = (bp >= book.price)
-                    elseif isCashCurrency then
-                        canAfford = (cash >= book.price)
-                    else
-                        canAfford = (cash >= book.price or bp >= book.price)
-                    end
-
-                    if canAfford and (not failedBookTry[idStr] or (os.clock() - failedBookTry[idStr]) > 8) then
+                if book.buyable and not ownedSet[book.id] and isBetterBook(book, bestOwned) and curRb >= book.reqRb then
+                    if cash >= book.cost and (not failedBookTry[book.id] or (os.clock() - failedBookTry[book.id]) > 8) then
                         lastBookBuyTick = os.clock()
-                        failedBookTry[idStr] = os.clock()
+                        failedBookTry[book.id] = os.clock()
                         if safeCall("Training.BuyBook", function()
-                            Rem.BuyBook:FireServer(book.id)
+                            if Rem.BuyBook:IsA("RemoteFunction") then
+                                return Rem.BuyBook:InvokeServer(book.id)
+                            else
+                                Rem.BuyBook:FireServer(book.id)
+                            end
                         end) then
                             task.delay(0.5, equipBestBookNow)
                         end
@@ -397,13 +453,20 @@ return function(ctx)
             end
         end
 
+        bind(LocalPlayer:GetAttributeChangedSignal("OwnedBooks"), function()
+            invalidateBookSync(false)
+            if cfg.AutoBookTrain and not State.pendingEventReturn then
+                task.delay(0.25, equipBestBookNow)
+            end
+        end, "Training.OwnedBooksChanged")
+
         if Rem.BookShopResult and Rem.BookShopResult:IsA("RemoteEvent") then
             bind(Rem.BookShopResult.OnClientEvent, function(ok)
                 if ok then
                     State.booksBought = State.booksBought + 1
                     invalidateBookSync(false)
                     if cfg.AutoBookTrain and not State.pendingEventReturn then
-                        task.delay(0.4, equipBestBookNow)
+                        task.delay(0.35, equipBestBookNow)
                     end
                 end
             end, "Training.BookShopResult")
@@ -575,6 +638,12 @@ return function(ctx)
         task.spawn(function()
             while State.alive do
                 local zone = activeBonusTrainZone
+                State.bonusTrainZoneActive = (zone ~= nil and zone.Parent ~= nil
+                    and not isBlastFarmingActive()
+                    and not State.blastInFlight
+                    and not State.bossRunActive
+                    and not State.pendingEventReturn)
+
                 local char = LocalPlayer.Character
                 local hrp = char and char:FindFirstChild("HumanoidRootPart")
                 local hum = char and char:FindFirstChildOfClass("Humanoid")
@@ -777,18 +846,24 @@ return function(ctx)
             end
             table.insert(offsets, Vector3.zero)
 
+            local fallbackCF = nil
             for _, off in ipairs(offsets) do
                 local tx = center.X + off.X
                 local tz = center.Z + off.Z
                 local floorY = findFloorBelowRoof(tx, center.Y, tz, char)
                 if floorY then
                     local standPos = Vector3.new(tx, floorY + 3.5, tz)
-                    if not isPosInBlastZone(standPos, TUNING.BlastZoneReturnMargin) and isSpotClear(standPos, char) then
-                        return CFrame.new(standPos)
+                    if not isPosInBlastZone(standPos, TUNING.BlastZoneReturnMargin) then
+                        if not fallbackCF then
+                            fallbackCF = CFrame.new(standPos)
+                        end
+                        if isSpotClear(standPos, char) then
+                            return CFrame.new(standPos)
+                        end
                     end
                 end
             end
-            return nil
+            return fallbackCF
         end
 
         local function registerSlotModel(model)
@@ -977,7 +1052,6 @@ return function(ctx)
                     end
                 end
 
-                -- Auto Collect Cash (near base floor outside events)
                 local canCollect = cfg.AutoCollectCash
                     and Rem.CollectCash
                     and not isBlastFarmingActive()

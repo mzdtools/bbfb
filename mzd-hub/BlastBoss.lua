@@ -1,8 +1,8 @@
 -- =====================================================================
---  MzD Hub v4.0 | BlastBoss.lua
+--  MzD Hub v4.1 | BlastBoss.lua
 --  Auto Blast, RingsBar steering (Oni > Boss > Golden Meteors > Meteors >
 --  Rings), smooth zero-stutter Boss walk-back (JUMP! cue + SafeArea),
---  & full postReturnWatchUntil return state machine.
+--  charge backoff & full postReturnWatchUntil return state machine.
 -- =====================================================================
 return function(ctx)
     local Workspace = ctx.Workspace
@@ -757,6 +757,7 @@ return function(ctx)
         local postReturnWatchUntil = nil
         local postReturnCF = nil
         local postReturnChar = nil
+        local chargeFailCount = 0
 
         local function clearReturnWatch()
             postReturnWatchUntil = nil
@@ -777,6 +778,9 @@ return function(ctx)
                     clearReturnWatch()
 
                     if evReason then
+                        if not cfg.AutoBlast then
+                            State.inEventZone = true
+                        end
                         engageEventMode(evReason)
                     end
 
@@ -823,6 +827,7 @@ return function(ctx)
                             chargeWaiting = false
 
                             if State.alive and latestNonce ~= nil and isBlastFarmingActive() then
+                                chargeFailCount = 0
                                 local fireNonce = latestNonce
                                 latestNonce = nil
                                 State.flightSeq = State.flightSeq + 1
@@ -845,15 +850,25 @@ return function(ctx)
                                 task.wait(0.2)
                             else
                                 latestNonce = nil
+                                chargeFailCount = chargeFailCount + 1
                                 State.needsZoneReset = true
                                 State.forceHardReset = true
-                                task.wait(0.25)
+                                if chargeFailCount >= 3 then
+                                    if logDiag then
+                                        logDiag("WARN", "Blast.Charge", "3x geen nonce ontvangen -> backoff 5s")
+                                    end
+                                    chargeFailCount = 0
+                                    task.wait(5.0)
+                                else
+                                    task.wait(1.0)
+                                end
                             end
                         else
                             task.wait(0.4)
                         end
                     end
                 else
+                    chargeFailCount = 0
                     if cfg.AutoBlast or not cfg.ReturnAfterEvent then
                         if State.pendingEventReturn then
                             if cfg.AutoBlast then
@@ -895,9 +910,8 @@ return function(ctx)
                             if hrp and hum and hum.Health > 0 then
                                 local inZonePhys = isPosInBlastZone(hrp.Position, TUNING.BlastZoneReturnMargin)
                                 local respawned = (postReturnChar ~= nil and char ~= postReturnChar)
-                                local displaced = (postReturnCF ~= nil and (hrp.Position - postReturnCF.Position).Magnitude > 25 and not State.trainReturnCF)
-                                if inZonePhys or respawned or displaced then
-                                    local why = inZonePhys and "inZonePhys" or (respawned and "respawn" or "displaced")
+                                if inZonePhys or respawned then
+                                    local why = inZonePhys and "inZonePhys" or "respawn"
                                     State.pendingEventReturn = true
                                     State.eventReturnCF = postReturnCF or State.homeCF or State.lastTrainCF
                                     postReturnWatchUntil = nil
@@ -942,6 +956,15 @@ return function(ctx)
                                 end
 
                                 State.lastReturnStatus = "GEEN RETURN CF"
+                                local char = LocalPlayer.Character
+                                local hrp = char and char:FindFirstChild("HumanoidRootPart")
+                                local bp = getBlastPart()
+                                if hrp and bp and isPosInBlastZone(hrp.Position, TUNING.BlastZoneReturnMargin) then
+                                    local halfExtent = math.max(bp.Size.X, bp.Size.Z) * 0.5 + TUNING.BlastZoneReturnMargin + 6
+                                    hrp.AssemblyLinearVelocity = Vector3.zero
+                                    hrp.CFrame = getSafeSlopeCFrame(bp.Position - (bp.CFrame.LookVector * halfExtent), char, 4.5)
+                                end
+
                                 pendingReturnSince = nil
                                 returnStableSince = nil
                                 lastReturnChar = nil
