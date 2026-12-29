@@ -22,8 +22,9 @@ return function(ctx)
     local logDiag = ctx.logDiag
     local safeCall = ctx.safeCall
     local writeWatchdog = ctx.writeWatchdog
+    local getServerNow = ctx.getServerNow or os.time
     local isBlastFarmingActive = ctx.isBlastFarmingActive
-	local equipBestBookNow = ctx.equipBestBookNow
+    local equipBestBookNow = ctx.equipBestBookNow
 
     -- 8. AUTO WHEEL SPIN
     do
@@ -113,8 +114,11 @@ return function(ctx)
                 return false
             end
             local t0 = os.clock()
-            local maxWait = math.max(TUNING.WheelSpinTimeoutBase, lastDuration + 2.5)
-            while State.alive and not spinDone and (os.clock() - t0) < maxWait do
+            while State.alive and not spinDone do
+                local maxWait = math.max(TUNING.WheelSpinTimeoutBase, lastDuration + 2.5)
+                if (os.clock() - t0) >= maxWait then
+                    break
+                end
                 task.wait(0.1)
             end
             awaitingSpin = false
@@ -148,7 +152,7 @@ return function(ctx)
         if Rem.WheelSpinResult and Rem.WheelSpinResult:IsA("RemoteEvent") then
             bind(Rem.WheelSpinResult.OnClientEvent, function(data)
                 if type(data) == "table" then
-                    lastDuration = tonumber(data.duration) or 1.5
+                    lastDuration = math.clamp(tonumber(data.duration) or 1.5, 0.5, 30)
                 end
                 if awaitingSpin then
                     spinSawActive = true
@@ -467,11 +471,13 @@ return function(ctx)
                     if cnt > 0 then
                         local batch = math.min(cnt, 20)
                         lastCaseTry = os.clock()
-                        if fireOrInvoke("Cases.OpenBossCase", Rem.CaseOpen, "BossCase", batch) then
+                        local okC, resC = fireOrInvoke("Cases.OpenBossCase", Rem.CaseOpen, "BossCase", batch)
+                        local caseOk = okC and (not Rem.CaseOpen:IsA("RemoteFunction") or (resC ~= false and not (type(resC) == "table" and resC.ok == false)))
+                        if caseOk then
                             State.bossCasesOpened = (State.bossCasesOpened or 0) + batch
-                        end
-                        if logDiag then
-                            logDiag("INFO", "Cases.Open", "Opened " .. tostring(batch) .. "/" .. tostring(cnt) .. " BossCase(s)")
+                            if logDiag then
+                                logDiag("INFO", "Cases.Open", "Opened " .. tostring(batch) .. "/" .. tostring(cnt) .. " BossCase(s)")
+                            end
                         end
                     end
                 end)
@@ -625,7 +631,7 @@ return function(ctx)
         end)
     end
 
-   -- 11. AUTO POTIONS (exact match met BoostClient)
+    -- 11. AUTO POTIONS (exact match met BoostClient)
     do
         local boostState = {
             blast = 0,
@@ -649,7 +655,7 @@ return function(ctx)
                 return
             end
             local mults = type(s.mults) == "table" and s.mults or {}
-            local now = os.time()
+            local now = getServerNow()
             for _, k in ipairs({ "blast", "luck", "brain", "cash" }) do
                 local endsAt = tonumber(s[k])
                 if endsAt and endsAt > now then
@@ -703,6 +709,16 @@ return function(ctx)
             end, "Boosts.Message")
         end
 
+        local function getToolStack(tool)
+            if not tool then
+                return nil
+            end
+            return tonumber(tool:GetAttribute("Count"))
+                or tonumber(tool:GetAttribute("Amount"))
+                or tonumber(tool:GetAttribute("Quantity"))
+                or tonumber(tool:GetAttribute("Stack"))
+        end
+
         local function findPotionTool(toolName, pickMode, activeTier)
             local now = os.clock()
             local bestTool, bestTier = nil, nil
@@ -741,7 +757,7 @@ return function(ctx)
             local tempEquipped = false
 
             if needsEquip[kind] and char and hum and tool.Parent ~= char then
-                if State.blastInFlight or State.bossRunActive then
+                if State.blastInFlight or State.bossRunActive or State.pendingEventReturn then
                     return false
                 end
                 if hum.Sit then hum.Sit = false end
@@ -760,6 +776,7 @@ return function(ctx)
 
             local now = os.clock()
             local seqBefore = activeBoostMsgSeq[kind]
+            local qtyBefore = getToolStack(tool)
             toolCooldown[tool] = now + 15
             lastFireTick[kind] = now
             lastAttemptKind = kind
@@ -773,7 +790,9 @@ return function(ctx)
                     if not State.alive then
                         return
                     end
-                    if not tool.Parent then
+                    local qtyAfter = tool.Parent and getToolStack(tool) or nil
+                    local consumed = (not tool.Parent) or (qtyBefore ~= nil and qtyAfter ~= nil and qtyAfter < qtyBefore)
+                    if consumed then
                         if kind == "brain" then
                             State.brainPotionsUsed = (State.brainPotionsUsed or 0) + 1
                         else
@@ -833,7 +852,7 @@ return function(ctx)
                         return
                     end
                     local now = os.clock()
-                    local epoch = os.time()
+                    local epoch = getServerNow()
 
                     if cfg.AutoCashPotionAll and now >= typeRejectUntil.cash and (now - lastFireTick.cash) >= 1.2 then
                         local activeCashTier = (boostState.cash > epoch) and boostState.mults.cash or nil
@@ -872,3 +891,4 @@ return function(ctx)
             end
         end)
     end
+end
