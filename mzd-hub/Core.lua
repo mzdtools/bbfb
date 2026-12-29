@@ -656,6 +656,9 @@ return function(ctx)
             "DoRebirth",
             "ChaseVisualShow",
             "ChaseReady",
+            "BoostSync",
+            "ActivateBoost",
+            "BoostMessage",
         },
         {
             "BlastClient",

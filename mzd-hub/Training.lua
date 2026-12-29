@@ -200,7 +200,7 @@ return function(ctx)
             return list
         end
 
-local lastOwnedJson = nil
+        local lastOwnedJson = nil
         local cachedOwnedFromAttr = {}
 
         local function getOwnedBookSet()
@@ -700,7 +700,7 @@ local lastOwnedJson = nil
                     end
                 else
                     if State.trainReturnCF and (not zone or not zone.Parent) then
-                        if cfg.ReturnAfterTrainZone and not isBlastFarmingActive() and not State.blastInFlight and not State.pendingEventReturn then
+                        if cfg.ReturnAfterTrainZone and not isBlastFarmingActive() and not State.blastInFlight and not State.bossRunActive and not State.pendingEventReturn then
                             if hrp then
                                 local retPos = nil
                                 if not isPosInBlastZone(State.trainReturnCF.Position, TUNING.BlastZoneReturnMargin) then
@@ -1013,13 +1013,11 @@ local lastOwnedJson = nil
                         end
                     end
                 end
-                if placed:GetAttribute("Rarity") == "Dynamic" then
-                    isDyn = true
-                end
                 dynamicCache[brainrotId] = isDyn
                 brainrotNameCache[brainrotId] = dispName
             end
-            return dynamicCache[brainrotId], brainrotNameCache[brainrotId] or tostring(brainrotId)
+            local isDyn = dynamicCache[brainrotId] or (placed:GetAttribute("Rarity") == "Dynamic")
+            return isDyn, brainrotNameCache[brainrotId] or tostring(brainrotId)
         end
 
         local function getBrainrotLevelCost(brainrotId, level)

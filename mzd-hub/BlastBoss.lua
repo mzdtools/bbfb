@@ -415,11 +415,13 @@ return function(ctx)
                     hum.PlatformStand = false
                 end
 
-                if savedWS == nil and hum.WalkSpeed >= 16 then
-                    savedWS = hum.WalkSpeed
-                end
-                if hum.WalkSpeed < targetWS then
-                    hum.WalkSpeed = targetWS
+                if cfg.BossStepAssist then
+                    if savedWS == nil and hum.WalkSpeed >= 16 then
+                        savedWS = hum.WalkSpeed
+                    end
+                    if hum.WalkSpeed < targetWS then
+                        hum.WalkSpeed = targetWS
+                    end
                 end
 
                 local now = os.clock()

@@ -3,6 +3,7 @@
 --  Loads each module into its own chunk (independent 200-local scope,
 --  exact file:line stack traces, strict acyclic ctx dependency flow).
 -- =====================================================================
+local USE_LOCAL = false
 local BASE_FOLDER = "mzd-hub"
 local REMOTE_BASE_URL = "https://raw.githubusercontent.com/mzdtools/bbfb/refs/heads/main/mzd-hub"
 local MODULES = {
@@ -17,7 +18,7 @@ local MODULES = {
 
 local function loadModuleSource(fileName)
     local localPath = BASE_FOLDER .. "/" .. fileName
-    if isfile and readfile and isfile(localPath) then
+    if USE_LOCAL and isfile and readfile and isfile(localPath) then
         local src = readfile(localPath)
         if type(src) == "string" and #src > 0 then
             return src, "local"
@@ -31,7 +32,7 @@ local function loadModuleSource(fileName)
         end
         error("Empty remote response for " .. fileName)
     end
-    error("Could not load module: " .. fileName .. " (not found locally and REMOTE_BASE_URL is unavailable)")
+    error("Could not load module: " .. fileName .. " (USE_LOCAL=" .. tostring(USE_LOCAL) .. " and REMOTE_BASE_URL is unavailable)")
 end
 
 local ctx = {}
