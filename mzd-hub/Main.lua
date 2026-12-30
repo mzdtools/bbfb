@@ -1,5 +1,5 @@
 -- =====================================================================
---  MzD Hub v4.1 | Modular Loader (Main.lua)
+--  MzD Hub v4.2 | Modular Loader (Main.lua)
 --  Loads each module into its own chunk (independent 200-local scope,
 --  exact file:line stack traces, strict acyclic ctx dependency flow).
 -- =====================================================================
@@ -13,6 +13,7 @@ local MODULES = {
     "BossChase.lua",
     "BlastBoss.lua",
     "Rewards.lua",
+    "Gacha.lua",
     "UI.lua",
 }
 

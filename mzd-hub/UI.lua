@@ -1,7 +1,7 @@
 -- =====================================================================
---  MzD Hub v4.1 | UI.lua (Crystal-Obsidian Polish)
+--  MzD Hub v4.2 | UI.lua (Crystal-Obsidian Polish)
 --  Glass-depth layout, sliding tab indicator, live event badges,
---  viewport auto-scaling, hover/feedback tweens & full v4.1 controls.
+--  viewport auto-scaling, hover/feedback tweens & full v4.2 controls.
 -- =====================================================================
 return function(ctx)
     local ReplicatedStorage = ctx.ReplicatedStorage
@@ -303,7 +303,7 @@ return function(ctx)
         vpPill.BorderSizePixel = 0
         addCorner(vpPill, 5)
         addStroke(vpPill, C.BorderHi, 1, 0.35)
-        mkLabel(vpPill, "v4.1", UDim2.fromScale(1, 1), nil, Enum.Font.Code, 10, C.Cyan, Enum.TextXAlignment.Center)
+        mkLabel(vpPill, "v4.2", UDim2.fromScale(1, 1), nil, Enum.Font.Code, 10, C.Cyan, Enum.TextXAlignment.Center)
 
         local diagPill = Instance.new("TextButton", topbar)
         diagPill.Size = UDim2.fromOffset(50, 22)
@@ -652,6 +652,71 @@ return function(ctx)
             sync(true)
         end
 
+        local function mkNumberInput(pg, title, sub, key, ord, minVal, maxVal)
+            local lo = minVal or 0
+            local hi = maxVal or 99999999
+            local c = Instance.new("Frame", pg)
+            c.Size = UDim2.new(1, -2, 0, 46)
+            c.BackgroundColor3 = C.Card
+            c.BorderSizePixel = 0
+            c.LayoutOrder = ord
+            addCorner(c, 9)
+            local cStroke = addStroke(c, C.Border, 1, 0.2)
+            addTopGloss(c, 9, 0.91)
+
+            local st = Instance.new("Frame", c)
+            st.Size = UDim2.new(0, 3, 0, 24)
+            st.Position = UDim2.new(0, 0, 0.5, -12)
+            st.BackgroundColor3 = C.Cyan
+            st.BorderSizePixel = 0
+            addCorner(st, 2)
+
+            mkLabel(c, title, UDim2.new(1, -106, 0, 18), UDim2.fromOffset(14, 6), Enum.Font.GothamBold, 12, C.Text)
+            local sb = mkLabel(c, sub, UDim2.new(1, -106, 0, 15), UDim2.fromOffset(14, 24), Enum.Font.Gotham, 10, C.Muted)
+            sb.TextTruncate = Enum.TextTruncate.AtEnd
+
+            local box = Instance.new("TextBox", c)
+            box.Size = UDim2.fromOffset(76, 24)
+            box.Position = UDim2.new(1, -88, 0.5, -12)
+            box.BackgroundColor3 = C.Panel
+            box.BorderSizePixel = 0
+            box.Font = Enum.Font.Code
+            box.TextSize = 11
+            box.TextColor3 = C.Cyan
+            box.PlaceholderText = tostring(lo)
+            box.PlaceholderColor3 = C.Muted
+            box.ClearTextOnFocus = false
+            box.TextXAlignment = Enum.TextXAlignment.Center
+            addCorner(box, 6)
+            local bStroke = addStroke(box, C.BorderHi, 1, 0.25)
+
+            local function syncBox()
+                local cur = math.clamp(math.floor(tonumber(cfg[key]) or lo), lo, hi)
+                cfg[key] = cur
+                box.Text = tostring(cur)
+            end
+
+            attachHover(c, c, C.Card, C.CardHov, cStroke, C.Border, C.BorderHi)
+            uiSyncCallbacks[key] = syncBox
+            bind(box.Focused, function()
+                tween(bStroke, FAST_TI, { Color = C.Cyan, Transparency = 0.05 })
+            end)
+            bind(box.FocusLost, function()
+                local digits = string.gsub(tostring(box.Text or ""), "[^%d]", "")
+                local parsed = tonumber(digits) or lo
+                local val = math.clamp(math.floor(parsed), lo, hi)
+                cfg[key] = val
+                box.Text = tostring(val)
+                tween(bStroke, FAST_TI, { Color = C.Mint, Transparency = 0.1 })
+                task.delay(0.45, function()
+                    if bStroke and bStroke.Parent then
+                        tween(bStroke, FAST_TI, { Color = C.BorderHi, Transparency = 0.25 })
+                    end
+                end)
+            end)
+            syncBox()
+        end
+
         local function mkBtn(pg, txt, col, ord, cb)
             local b = Instance.new("TextButton", pg)
             b.Size = UDim2.new(1, -2, 0, 32)
@@ -673,7 +738,7 @@ return function(ctx)
 
         local function mkBadge(parent, txt)
             local pill = Instance.new("Frame", parent)
-            pill.Size = UDim2.new(0.2, -5, 1, 0)
+            pill.Size = UDim2.new(1 / 6, -5, 1, 0)
             pill.BackgroundColor3 = C.PillOff
             pill.BorderSizePixel = 0
             addCorner(pill, 6)
@@ -715,7 +780,7 @@ return function(ctx)
         local slotsLbl
         do
             mkToggle(pageTrain, "Book Training (Equip + Buy + 2x)", "Pakt beste boek, koopt betere & claimt 2x bonus", "AutoBookTrain", 1, function(on)
-                if on and not isBlastFarmingActive() and not State.blastInFlight and not State.bossRunActive then
+                if on and not isBlastFarmingActive() and not State.blastInFlight and not State.bossRunActive and not State.gachaActive then
                     equipBestBookNow()
                 end
             end)
@@ -764,7 +829,7 @@ return function(ctx)
 
         -- TAB 2: EVENTS
         local pageEvents = createTab("Events", 0.25, 0.25)
-        local eventHdr, eventInfoLbl, eventCardStroke, wheelHdr, wheelInfoLbl, wheelCardStroke
+        local eventHdr, eventInfoLbl, eventCardStroke, wheelHdr, wheelInfoLbl, wheelCardStroke, gachaHdr, gachaInfoLbl, gachaCardStroke
         local evBadges = {}
         do
             local evCard
@@ -784,7 +849,8 @@ return function(ctx)
             evBadges.oni = mkBadge(badgeRow, "ONI")
             evBadges.mod = mkBadge(badgeRow, "MOD")
             evBadges.candy = mkBadge(badgeRow, "CANDY")
-            evBadges.golden = mkBadge(badgeRow, "GOLDEN")
+            evBadges.golden = mkBadge(badgeRow, "GOLD")
+            evBadges.gacha = mkBadge(badgeRow, "GACHA")
 
             eventInfoLbl = mkLabel(evCard, "Laden...", UDim2.new(1, -20, 0, 38), UDim2.fromOffset(10, 54), Enum.Font.GothamMedium, 10.5, C.Text, Enum.TextXAlignment.Left, Enum.TextYAlignment.Top)
             eventInfoLbl.TextTruncate = Enum.TextTruncate.AtEnd
@@ -818,6 +884,16 @@ return function(ctx)
             wheelHdr.TextTruncate = Enum.TextTruncate.AtEnd
             wheelInfoLbl = mkLabel(wheelCard, "—", UDim2.new(1, -20, 0, 18), UDim2.fromOffset(10, 22), Enum.Font.GothamMedium, 11, C.Text)
             wheelInfoLbl.TextTruncate = Enum.TextTruncate.AtEnd
+
+            mkToggle(pageEvents, "Auto Gacha Event (Claw Machine)", "Speelt de hele eventduur · richt op de zeldzaamste bal", "AutoGachaEvent", 15)
+            mkNumberInput(pageEvents, "Gacha Blast Reserve", "Stopt zodra Blasts onder dit getal komen (0 = alles opmaken)", "GachaReserveBlasts", 16, 0, 99999999)
+
+            local gachaCard
+            gachaCard, gachaCardStroke = mkCard(pageEvents, 48, 17)
+            gachaHdr = mkLabel(gachaCard, "GACHA STATUS", UDim2.new(1, -20, 0, 14), UDim2.fromOffset(10, 6), Enum.Font.Code, 10, C.Cyan)
+            gachaHdr.TextTruncate = Enum.TextTruncate.AtEnd
+            gachaInfoLbl = mkLabel(gachaCard, "—", UDim2.new(1, -20, 0, 18), UDim2.fromOffset(10, 22), Enum.Font.GothamMedium, 11, C.Text)
+            gachaInfoLbl.TextTruncate = Enum.TextTruncate.AtEnd
         end
 
         -- TAB 3: BLAST & BOSS
@@ -838,7 +914,7 @@ return function(ctx)
             bossInfoLbl.TextTruncate = Enum.TextTruncate.AtEnd
         end
 
--- TAB 4: STATS & DEBUG
+        -- TAB 4: STATS & DEBUG
         local pageSystem = createTab("Stats & Debug", 0.75, 0.25)
         local statTimeVal, statZoneVal, statInvVal, statPotVal
         local stBlasts, stBlastsSub, stRings, stBoss, stBossSub, stOni, stOniSub, stX2, stBooks, stRewards, stRewardsSub, stSkips, copyBtn, formatActiveMod
@@ -916,7 +992,7 @@ return function(ctx)
                 local bHp = tonumber(ReplicatedStorage:GetAttribute("BossHP")) or 0
                 local bMax = tonumber(ReplicatedStorage:GetAttribute("BossMaxHP")) or 0
                 local lines = {
-                    "=== MzD Hub v4.1 Rapport ===",
+                    "=== MzD Hub v4.2 Rapport ===",
                     string.format("User: %s | Duur: %s | Modus: %s | HomeCF: %s | LastTrainCF: %s | Ret: %s (pend=%s, lastEv=%s)",
                         LocalPlayer.Name, fmtTime(os.time() - State.startTime), State.currentMode,
                         State.homeCF and "OK" or "nil", State.lastTrainCF and "OK" or "nil",
@@ -930,6 +1006,11 @@ return function(ctx)
                         tonumber(LocalPlayer:GetAttribute("LuckyOniRolls")) or 0, tonumber(LocalPlayer:GetAttribute("LuckyOniProgress")) or 0, State.oniFruitsHit, State.oniRollsDone or 0),
                     string.format("Wheel: %s | Spins:%d | Free:%d/%d | Timer:%s | Golden:%s | Sessie:%d",
                         State.wheelStatus, State.wheelSpins, State.wheelFreeHeld, State.wheelMaxFree, fmtMmSs(State.wheelTimeLeft), tostring(State.wheelGoldenActive), State.wheelTotalSpins),
+                    string.format("Gacha: %s | Active:%s | Reserve:%d | Potjes:%d | Gewonnen:%d | Blasts:%d",
+                        tostring(State.gachaStatus or "—"), tostring(State.gachaActive),
+                        math.max(0, math.floor(tonumber(cfg.GachaReserveBlasts) or 0)),
+                        State.gachaGames or 0, State.gachaWins or 0,
+                        tonumber(LocalPlayer:GetAttribute("Blast")) or 0),
                     string.format("Boek: %s | Gekocht:%d | X2:%d | Rewards:%d | CashSlots:%d | Upgrades:%d | Base:%d/%d | Potions(B:%d C:%d)",
                         State.bestBook, State.booksBought, State.x2Claims, State.rewardsClaimed, State.cashCollectedCount or 0, State.upgrades, State.maxedCount, State.placedCount,
                         State.brainPotionsUsed or 0, State.cashPotionsUsed or 0),
@@ -984,16 +1065,18 @@ return function(ctx)
         liveDot.BorderSizePixel = 0
         addCorner(liveDot, 3)
 
-        local footerStatus = mkLabel(footer, "v4.1 · Live", UDim2.fromOffset(68, 24), UDim2.new(1, -72, 0, 0), Enum.Font.Code, 9, C.Muted)
+        local footerStatus = mkLabel(footer, "v4.2 · Live", UDim2.fromOffset(68, 24), UDim2.new(1, -72, 0, 0), Enum.Font.Code, 9, C.Muted)
 
         selectTab("Train & Base", true)
 
-UI = {
+        UI = {
             sg = sg, winWrap = winWrap, modeDot = modeDot, modeLbl = modeLbl, modeStroke = modeStroke, miniDot = miniDot, miniStroke = miniStroke, miniGlow = miniGlow,
             glowHalo = glowHalo, bgGr = bgGr, liveDot = liveDot, footerStatus = footerStatus, diagDot = diagDot, diagLbl = diagLbl, diagStroke = diagStroke,
             kpiRbVal = kpiRbVal, kpiRbSub = kpiRbSub, kpiBpVal = kpiBpVal, kpiBpBar = kpiBpBar, kpiBaseVal = kpiBaseVal, kpiBaseBar = kpiBaseBar,
             kpiBookVal = kpiBookVal, kpiBookSub = kpiBookSub, eventHdr = eventHdr, eventInfoLbl = eventInfoLbl, eventCardStroke = eventCardStroke, evBadges = evBadges,
-            wheelHdr = wheelHdr, wheelInfoLbl = wheelInfoLbl, wheelCardStroke = wheelCardStroke, slotsLbl = slotsLbl, bossInfoLbl = bossInfoLbl,
+            wheelHdr = wheelHdr, wheelInfoLbl = wheelInfoLbl, wheelCardStroke = wheelCardStroke,
+            gachaHdr = gachaHdr, gachaInfoLbl = gachaInfoLbl, gachaCardStroke = gachaCardStroke,
+            slotsLbl = slotsLbl, bossInfoLbl = bossInfoLbl,
             pageTrain = pageTrain, pageEvents = pageEvents, pageBlast = pageBlast, pageSystem = pageSystem,
             statTimeVal = statTimeVal, statZoneVal = statZoneVal, statInvVal = statInvVal, statPotVal = statPotVal,
             stBlasts = stBlasts, stBlastsSub = stBlastsSub, stRings = stRings, stBoss = stBoss, stBossSub = stBossSub,
@@ -1012,7 +1095,7 @@ UI = {
         local function setColor(obj, prop, col) if obj[prop] ~= col then obj[prop] = col end end
 
         local function modeCol(m)
-            if m == "BOSS EVENT" or m == "BOSS RUN" or m == "BOSS BLAST" or m == "LUCKY ONI" then return C.Amber, true
+            if m == "BOSS EVENT" or m == "BOSS RUN" or m == "BOSS BLAST" or m == "LUCKY ONI" or m == "GACHA EVENT" then return C.Amber, true
             elseif m == "CANDY STORM" or string.find(m, "X", 1, true) or m == "FAST-TP" or m == "VERKOPEN" then return C.Mint, true
             elseif m == "TRAINING" or m == "REBIRTH" then return C.Cyan, false else return C.Muted, false end
         end
@@ -1113,6 +1196,7 @@ UI = {
                     local bAct = isBossActive()
                     local oAct = isLuckyOniActive()
                     local gAct = State.wheelGoldenActive
+                    local gachaLive = (State.gachaActive == true) or (Workspace:FindFirstChild("ActiveEvent_ClawMachineEvent") ~= nil)
                     local dRem = getAttrRemaining("DiscoEnds", now)
                     local bdRem = getAttrRemaining("BaldEnds", now)
                     local cRem = getAttrRemaining("CandyStormEnds", now)
@@ -1124,10 +1208,11 @@ UI = {
                     UI.setBadge(UI.evBadges.mod, modAct, C.Mint, modAct and string.upper(string.sub(modTracker.name, 1, 5)) or "MOD")
                     UI.setBadge(UI.evBadges.candy, cRem > 0, C.Mint, cRem > 0 and fmtMmSs(cRem) or "CANDY")
                     UI.setBadge(UI.evBadges.golden, gAct, C.Amber, "GOLD")
+                    UI.setBadge(UI.evBadges.gacha, gachaLive, C.Amber, "GACHA")
 
-                    setColor(UI.eventCardStroke, "Color", evNow and C.Amber or (gAct and C.Mint or C.Border))
+                    setColor(UI.eventCardStroke, "Color", evNow and C.Amber or ((gAct or gachaLive) and C.Mint or C.Border))
                     setColor(UI.eventHdr, "TextColor3", evNow and C.Amber or C.Cyan)
-                    setTxt(UI.eventHdr, evNow and ("ACTIEF: " .. evNow .. (cfg.AutoBookTrain and " (BOOK GEPAUZEERD)" or "")) or ("EVENT PRIORITEIT  ·  Stand-by (" .. (cfg.AutoBlast and "Auto Blast" or (cfg.AutoBookTrain and "Book Train" or "Uit")) .. ")"))
+                    setTxt(UI.eventHdr, evNow and ("ACTIEF: " .. evNow .. (cfg.AutoBookTrain and " (BOOK GEPAUZEERD)" or "")) or ("EVENT PRIORITEIT  ·  Stand-by (" .. (cfg.AutoBlast and "Auto Blast" or (State.gachaActive and "Gacha Event" or (cfg.AutoBookTrain and "Book Train" or "Uit"))) .. ")"))
                     setTxt(UI.eventInfoLbl, string.format(
                         "Oni: R:%d/25 P:%d/10 (Done:%d)  ·  Mod: %s\nBoosts: %s  ·  Zone: %s",
                         tonumber(LocalPlayer:GetAttribute("LuckyOniRolls")) or 0,
@@ -1148,6 +1233,19 @@ UI = {
                         fmtMmSs(State.wheelTimeLeft),
                         gAct and "ACTIEF" or "Nee"
                     ))
+
+                    local curBlasts = tonumber(LocalPlayer:GetAttribute("Blast")) or 0
+                    local resBlasts = math.max(0, math.floor(tonumber(cfg.GachaReserveBlasts) or 0))
+                    setTxt(UI.gachaHdr, "GACHA STATUS  ·  " .. tostring(State.gachaStatus or "—"))
+                    setColor(UI.gachaHdr, "TextColor3", gachaLive and C.Amber or C.Cyan)
+                    setColor(UI.gachaCardStroke, "Color", gachaLive and C.Amber or C.Border)
+                    setTxt(UI.gachaInfoLbl, string.format(
+                        "Blasts: %d  ·  Reserve: %d  ·  Potjes: %d  ·  Gewonnen: %d",
+                        curBlasts,
+                        resBlasts,
+                        State.gachaGames or 0,
+                        State.gachaWins or 0
+                    ))
                 elseif UI.pageBlast.Visible then
                     local bAct = isBossActive()
                     local bHp = tonumber(ReplicatedStorage:GetAttribute("BossHP")) or 0
@@ -1162,7 +1260,7 @@ UI = {
                         State.bossCasesOpened or 0,
                         State.meteorsHit or 0
                     ))
-elseif UI.pageSystem.Visible then
+                elseif UI.pageSystem.Visible then
                     local invC = tonumber(LocalPlayer:GetAttribute("InventoryCount")) or 0
                     local invM = tonumber(LocalPlayer:GetAttribute("InventoryMax")) or 0
                     setTxt(UI.statTimeVal, fmtTime(os.time() - State.startTime))

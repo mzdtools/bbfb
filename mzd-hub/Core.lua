@@ -1,5 +1,5 @@
 -- =====================================================================
---  MzD Hub v4.1 | Core.lua
+--  MzD Hub v4.2 | Core.lua
 --  Services, config, tuning, state, diagnostics, shared ray params,
 --  BlastZone helpers, cleanup registry, remotes, modules & LowGFX.
 -- =====================================================================
@@ -38,6 +38,7 @@ return function(ctx)
             "MzD_Wheel_Cleanup",
             "MzD_OniSpy_Cleanup",
             "MzD_BossSpeedFix_Cleanup",
+            "MzD_GachaSpy_Cleanup",
         }) do
             if type(getgenv()[cleanupKey]) == "function" then
                 pcall(getgenv()[cleanupKey], false)
@@ -49,6 +50,7 @@ return function(ctx)
     local ClientModules = ReplicatedStorage:WaitForChild("ClientModules", 15)
     local SharedFolder = ReplicatedStorage:WaitForChild("Shared", 15)
     local SharedConfig = SharedFolder and SharedFolder:WaitForChild("Config", 15)
+    local HalloweenModules = ReplicatedStorage:FindFirstChild("HalloweenModules") or ReplicatedStorage:WaitForChild("HalloweenModules", 5)
     local clip = setclipboard or toclipboard
 
     -- ==========================================
@@ -72,6 +74,8 @@ return function(ctx)
         AutoModifierEvents = true,
         AutoMeteors = true,
         AutoVolcanoUpgrades = true,
+        AutoGachaEvent = true,
+        GachaReserveBlasts = 0,
         ModifierMinMult = 7,
         ReturnAfterEvent = true,
         AutoTrainZoneTP = true,
@@ -195,7 +199,7 @@ return function(ctx)
         if type(getgenv().MzD) ~= "table" then
             getgenv().MzD = {}
         end
-        getgenv().MzD_Version = 21
+        getgenv().MzD_Version = 22
         for k, v in pairs(defaultCfg) do
             if getgenv().MzD[k] == nil then
                 getgenv().MzD[k] = v
@@ -265,6 +269,12 @@ return function(ctx)
         wheelTotalSpins = 0,
         wheelGoldenActive = false,
         wheelStatus = "Laden...",
+
+        -- Gacha / ClawMachineEvent state
+        gachaActive = false,
+        gachaGames = 0,
+        gachaWins = 0,
+        gachaStatus = "Stand-by",
     }
 
     local conns = {}
@@ -526,6 +536,10 @@ return function(ctx)
         Rem.ActivateBoost = Boosts and Boosts:FindFirstChild("ActivateBoost")
         Rem.BoostMessage = Boosts and Boosts:FindFirstChild("BoostMessage")
 
+        local GachaRem = Remotes and Remotes:FindFirstChild("Gacha")
+        Rem.GachaRequest = GachaRem and GachaRem:FindFirstChild("Request")
+        Rem.GachaNotify = GachaRem and GachaRem:FindFirstChild("Notify")
+
         local Rebirth = Remotes and Remotes:FindFirstChild("Rebirth")
         Rem.DoRebirth = Rebirth and Rebirth:FindFirstChild("DoRebirth")
         Rem.RebirthDone = Rebirth and Rebirth:FindFirstChild("RebirthDone")
@@ -618,6 +632,11 @@ return function(ctx)
         tryRequire("VolcanoShopConfig", SharedConfig, "VolcanoShopConfig", false)
     end
 
+    if HalloweenModules then
+        tryRequire("GachaConfig", HalloweenModules, "GachaConfig", false)
+        tryRequire("GachaSim", HalloweenModules, "GachaSim", false)
+    end
+
     local function runStartupDiagnostics(requiredRemotes, requiredMods)
         local missingRem = {}
         local missingMod = {}
@@ -659,6 +678,8 @@ return function(ctx)
             "BoostSync",
             "ActivateBoost",
             "BoostMessage",
+            "GachaRequest",
+            "GachaNotify",
         },
         {
             "BlastClient",
@@ -668,6 +689,8 @@ return function(ctx)
             "BrainrotData",
             "BossEventConfig",
             "WheelConfig",
+            "GachaConfig",
+            "GachaSim",
         }
     )
 
@@ -950,6 +973,7 @@ return function(ctx)
     ctx.ClientModules = ClientModules
     ctx.SharedFolder = SharedFolder
     ctx.SharedConfig = SharedConfig
+    ctx.HalloweenModules = HalloweenModules
     ctx.clip = clip
 
     ctx.defaultCfg = defaultCfg
