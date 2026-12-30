@@ -1,8 +1,8 @@
 -- =====================================================================
 --  MzD Hub v4.2 | Gacha.lua
 --  ClawMachineEvent ("Gacha Event") automation using live GachaConfig
---  & GachaSim (rarest ball priority, brake-tick trajectory planning,
---  editable Blast reserve & safe return outside TouchPart).
+--  & GachaSim (rarest ball priority, fast brake-tick planner,
+--  instant Totem claim, safe far-retry & editable Blast reserve).
 -- =====================================================================
 return function(ctx)
     local Workspace = ctx.Workspace
@@ -243,16 +243,23 @@ return function(ctx)
         local bestErr = math.sqrt((tx - initPX) ^ 2 + (tz - initPZ) ^ 2)
 
         for tick = 1, maxTicks do
-            local px, pz = predictStopPos(simMod, sim, geo, c, Round, brakeTicks)
+            local curX = sim.px + (sim.sx or 0)
+            local curZ = sim.pz + (sim.sz or 0)
+            local curDist = math.sqrt((tx - curX) ^ 2 + (tz - curZ) ^ 2)
+            local doPredict = (curDist <= 3.0 or tick % 4 == 1)
+            local px, pz = curX, curZ
+            if doPredict then
+                px, pz = predictStopPos(simMod, sim, geo, c, Round, brakeTicks)
+            end
             local ex = tx - px
             local ez = tz - pz
             local err = math.sqrt(ex * ex + ez * ez)
 
-            if err < bestErr then
+            if doPredict and err < bestErr then
                 bestErr = err
                 bestTick = tick - 1
                 bestLog = copyLog(log)
-                if err <= 0.04 then
+                if err <= 0.12 then
                     break
                 end
             end
@@ -360,6 +367,15 @@ return function(ctx)
         end, "Gacha.Notify")
     end
 
+    bind(LocalPlayer.CharacterRemoving, function()
+        if inSession then
+            inSession = false
+            State.gachaActive = false
+            currentPile = {}
+            currentGeo = nil
+        end
+    end, "Gacha.CharRemoving")
+
     onCleanup(function()
         if inSession and Rem.GachaRequest then
             pcall(function()
@@ -452,6 +468,12 @@ return function(ctx)
                 local hrp = char and char:FindFirstChild("HumanoidRootPart")
                 local hum = char and char:FindFirstChildOfClass("Humanoid")
                 if not (char and hrp and hum and hum.Health > 0) then
+                    if inSession then
+                        inSession = false
+                        State.gachaActive = false
+                        currentPile = {}
+                        currentGeo = nil
+                    end
                     waitSec = 0.5
                     return
                 end
@@ -474,7 +496,7 @@ return function(ctx)
 
                     State.gachaActive = true
                     State.currentMode = "GACHA EVENT"
-                    if (hrp.Position - standCF.Position).Magnitude > 4 then
+                    if (hrp.Position - standCF.Position).Magnitude > 0.5 then
                         hum.Sit = false
                         hum.PlatformStand = false
                         hrp.AssemblyLinearVelocity = Vector3.zero
@@ -573,11 +595,15 @@ return function(ctx)
                 if okD and type(dRes) == "table" and dRes.ok then
                     State.gachaGames = (State.gachaGames or 0) + 1
                     local wonAny = false
+                    local wonTotem = false
                     local wonInfo = ""
                     if type(dRes.balls) == "table" then
                         for _, b in ipairs(dRes.balls) do
                             if type(b) == "table" and b.won then
                                 wonAny = true
+                                if b.prize and b.prize.kind == "Totems" then
+                                    wonTotem = true
+                                end
                                 wonInfo = tostring(b.prize and b.prize.name or b.prize and b.prize.kind or "prijs")
                             end
                         end
@@ -591,7 +617,12 @@ return function(ctx)
                     if type(dRes.nextPile) == "table" then
                         currentPile = dRes.nextPile
                     end
-                    waitSec = 0.6
+                    if wonTotem then
+                        leaveSession(false, "Totem openen (" .. wonInfo .. ")")
+                        waitSec = 0.8
+                    else
+                        waitSec = 0.6
+                    end
                 else
                     if logDiag then
                         logDiag("WARN", "Gacha.Drop", "Drop failed -> re-joining")

@@ -1,8 +1,8 @@
 -- =====================================================================
---  MzD Hub v4.1 | Rewards.lua
+--  MzD Hub v4.2 | Rewards.lua
 --  Auto Wheel Spin, Playtime/Daily/FreePipi/Offline/ComeBack Rewards,
 --  Exact Lucky Oni Auto-Roll, Auto-Open BossCase, Auto Volcano Upgrades,
---  Silent Anti-AFK, Watchdog & Auto Potions (BoostClient).
+--  Silent Anti-AFK, Watchdog & Auto Potions (Gacha-aware).
 -- =====================================================================
 return function(ctx)
     local ReplicatedStorage = ctx.ReplicatedStorage
@@ -464,7 +464,7 @@ return function(ctx)
                     if not (cfg.AutoOpenBossCases and Rem.CaseOpen) then
                         return
                     end
-                    if State.blastInFlight or State.bossRunActive or (os.clock() - lastCaseTry) < 10 then
+                    if State.blastInFlight or State.bossRunActive or State.pendingEventReturn or State.gachaActive or (os.clock() - lastCaseTry) < 10 then
                         return
                     end
                     local cnt = countBossCases()
@@ -757,7 +757,7 @@ return function(ctx)
             local tempEquipped = false
 
             if needsEquip[kind] and char and hum and tool.Parent ~= char then
-                if State.blastInFlight or State.bossRunActive or State.pendingEventReturn then
+                if State.blastInFlight or State.bossRunActive or State.pendingEventReturn or State.gachaActive then
                     return false
                 end
                 if hum.Sit then hum.Sit = false end
@@ -814,7 +814,8 @@ return function(ctx)
                         and not isBlastFarmingActive()
                         and not State.blastInFlight
                         and not State.bossRunActive
-                        and not State.pendingEventReturn then
+                        and not State.pendingEventReturn
+                        and not State.gachaActive then
                         task.delay(0.15, equipBestBookNow)
                     end
                 end)
@@ -869,6 +870,7 @@ return function(ctx)
                         and not State.blastInFlight
                         and not State.bossRunActive
                         and not State.pendingEventReturn
+                        and not State.gachaActive
                         and now >= typeRejectUntil.brain
                         and (now - lastFireTick.brain) >= 3.0 then
                         local brainActive = (boostState.brain > epoch)
