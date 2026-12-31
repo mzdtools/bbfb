@@ -65,6 +65,8 @@ return function(ctx)
         AutoOpenBossCases = true,
         AutoBrainPotionInZone = true,
         AutoCashPotionAll = true,
+        AutoBlastPotionInEvent = true,
+        AutoLuckPotionInEvent = true,
 
         -- Events tab
         AutoBossEvent = true,
@@ -89,6 +91,7 @@ return function(ctx)
         BossBallMagnet = true,
         BossStepAssist = true,
         BossAvoidWalls = true,
+        BossNoclip = true,
         AirTargetClosestFirst = false,
         SkipAllCutscenes = true,
 
@@ -107,21 +110,21 @@ return function(ctx)
         BossBallStepInterval = 0.05,
         BossBallTouchRadius = 8.5,
         BossBallVisitedCooldown = 1.2,
-        BossBallBackTolerance = 1.5,
+        BossBallBackTolerance = 0,
         BossBallMaxHeightDiff = 18,
-        BossRunTimeout = 18,
+        BossRunTimeout = 35,
         BossRunCooldown = 1.5,
-        BossRunTick = 0.06,
+        BossRunTick = 0.03,
         BossMoveToRefresh = 0.14,
         BossNudgeStep = 0,
         BossNudgeInterval = 0.05,
-        BossTargetWS = 85,
+        BossTargetWS = 520,
         BossHoverOffset = 0,
         BossLaneHalfWidth = 36,
         BossCorridorCenterX = -25.76,
-        BossWallRayDist = 26,
+        BossWallRayDist = 34,
         BossStuckJumpSec = 0.25,
-        BossStuckAbortSec = 2.0,
+        BossStuckAbortSec = 4.0,
 
         -- Auto Collect Base Cash
         AutoCollectInterval = 15,
@@ -223,6 +226,8 @@ return function(ctx)
         bossCasesOpened = 0,
         brainPotionsUsed = 0,
         cashPotionsUsed = 0,
+        blastPotionsUsed = 0,
+        luckPotionsUsed = 0,
         bonusTrainZoneActive = false,
         totalBlasts = 0,
         ringsHit = 0,
@@ -626,6 +631,7 @@ return function(ctx)
         tryRequire("RebirthConfig", SharedConfig, "RebirthConfig", false)
         tryRequire("BrainrotData", SharedConfig, "BrainrotData", false)
         tryRequire("BossEventConfig", SharedConfig, "BossEventConfig", false)
+        tryRequire("SpeedUpgradeConfig", SharedConfig, "SpeedUpgradeConfig", false)
         tryRequire("WheelConfig", SharedConfig, "WheelConfig", false)
         tryRequire("LuckyOniConfig", SharedConfig, "LuckyOniConfig", false)
         tryRequire("ModifierConfig", SharedConfig, "ModifierConfig", false)
@@ -688,6 +694,7 @@ return function(ctx)
             "RebirthConfig",
             "BrainrotData",
             "BossEventConfig",
+            "SpeedUpgradeConfig",
             "WheelConfig",
             "GachaConfig",
             "GachaSim",

@@ -1,10 +1,11 @@
 -- =====================================================================
---  MzD Hub v4.0 | BossChase.lua
+--  MzD Hub v4.2 | BossChase.lua
 --  Boss, Lucky Oni & Meteor tracking, SetSpeedScale hook, pure-math
---  rotated OBB check for BossLava + BossTarget, RunForward trackDir
---  & pure WalkSpeed Heartbeat keep-alive (zero stutter).
+--  rotated OBB check for BossLava + BossTarget, safe BossNoclip
+--  (BossLava bypass + BossDeco/player collision off) & dynamic WalkSpeed.
 -- =====================================================================
 return function(ctx)
+    local Players = ctx.Players
     local ReplicatedStorage = ctx.ReplicatedStorage
     local RunService = ctx.RunService
     local Workspace = ctx.Workspace
@@ -24,13 +25,26 @@ return function(ctx)
     local isLuckyOniActive = ctx.isLuckyOniActive
     local getActiveEventReason = ctx.getActiveEventReason
 
-    -- Block Boss slowdowns without letting origSetSpeedScale reset WalkSpeed to 36.
+    local function getTargetBossWS()
+        local spdLvl = tonumber(LocalPlayer:GetAttribute("SpeedLevel")) or 0
+        local nat = 40 + spdLvl * 3
+        if Mods.SpeedUpgradeConfig and Mods.SpeedUpgradeConfig.GetChaseSpeed then
+            local okS, resS = pcall(Mods.SpeedUpgradeConfig.GetChaseSpeed, Mods.SpeedUpgradeConfig, spdLvl)
+            if okS and type(resS) == "number" then
+                nat = resS
+            end
+        end
+        local cfgWS = tonumber(TUNING.BossTargetWS) or 520
+        return math.clamp(math.max(cfgWS, nat * 1.25), 200, 620)
+    end
+
+    -- Block Boss slowdowns without letting origSetSpeedScale reset WalkSpeed.
     local origSetSpeedScale = nil
     if Mods.ChaseClient and type(Mods.ChaseClient.SetSpeedScale) == "function" then
         origSetSpeedScale = Mods.ChaseClient.SetSpeedScale
         Mods.ChaseClient.SetSpeedScale = function(scale, ...)
             local shouldBlock = State.alive
-                and cfg.BossAvoidWalls
+                and (cfg.BossAvoidWalls or cfg.BossNoclip)
                 and isBossActive()
                 and type(scale) == "number"
                 and scale < 1
@@ -40,7 +54,7 @@ return function(ctx)
                 end
                 local char = LocalPlayer.Character
                 local hum = char and char:FindFirstChildOfClass("Humanoid")
-                local tgtWS = math.min(tonumber(TUNING.BossTargetWS) or 85, 95)
+                local tgtWS = getTargetBossWS()
                 if hum and cfg.BossStepAssist and hum.WalkSpeed < tgtWS then
                     hum.WalkSpeed = tgtWS
                 end
@@ -107,7 +121,62 @@ return function(ctx)
         bossGround.trackDir = nil
     end
 
+    -- Safe Boss obstacle noclip: remove local BossLava walls (stops wallTouched knockback)
+    -- and disable CanCollide on BossDeco/players without touching track floors or InvisibleWalls.
+    local watchedFX = setmetatable({}, { __mode = "k" })
+    local savedDecoCollide = {}
+    local noclipActive = false
+
+    local function restoreDecoCollide()
+        noclipActive = false
+        for part in pairs(savedDecoCollide) do
+            if part and part.Parent then
+                part.CanCollide = true
+            end
+        end
+        table.clear(savedDecoCollide)
+    end
+
+    local function handleBossFXChild(ch)
+        if not (State.alive and cfg.BossNoclip and isBossActive()) then
+            return
+        end
+        if ch and ch.Name == "BossLava" then
+            task.defer(function()
+                if State.alive and cfg.BossNoclip and ch and ch.Parent then
+                    ch:Destroy()
+                    State.bossWallDodges = State.bossWallDodges + 1
+                end
+            end)
+        end
+    end
+
+    local function attachBossFX(fx)
+        if not fx then
+            return
+        end
+        if not watchedFX[fx] then
+            watchedFX[fx] = true
+            bind(fx.ChildAdded, handleBossFXChild, "Events.BossFXChild")
+        end
+        if cfg.BossNoclip and isBossActive() then
+            for _, ch in ipairs(fx:GetChildren()) do
+                if ch.Name == "BossLava" then
+                    handleBossFXChild(ch)
+                end
+            end
+        end
+    end
+
+    attachBossFX(Workspace:FindFirstChild("BossChaseFX"))
+    bind(Workspace.ChildAdded, function(ch)
+        if ch and ch.Name == "BossChaseFX" then
+            attachBossFX(ch)
+        end
+    end, "Events.BossFXAdded")
+
     onCleanup(function()
+        restoreDecoCollide()
         stopBossGround()
         table.clear(meteorAir.items)
         table.clear(oniAir.fruits)
@@ -447,6 +516,7 @@ return function(ctx)
         local bestScore = math.huge
         local bestDist = maxRange or math.huge
         local touchR = math.min(tonumber(TUNING.BossBallTouchRadius) or 8.5, 8.5)
+        local backTol = tonumber(TUNING.BossBallBackTolerance) or 0
 
         for _, b in pairs(bossGround.balls) do
             local isVisited = b.visitedAt and (now - b.visitedAt) < TUNING.BossBallVisitedCooldown
@@ -459,9 +529,9 @@ return function(ctx)
                         b.visitedAt = now
                     elseif dist < (maxRange or math.huge) then
                         local fwdDist = fDir and flat:Dot(fDir) or dist
-                        if not fDir or fwdDist >= -TUNING.BossBallBackTolerance then
+                        if not fDir or fwdDist >= -backTol then
                             local sideOff = rightVec and math.abs(flat:Dot(rightVec)) or 0
-                            local score = fDir and (math.max(0, fwdDist) + sideOff * 0.45) or dist
+                            local score = fDir and (math.max(0, fwdDist) + sideOff * 0.75) or dist
                             if score < bestScore then
                                 bestScore = score
                                 bestDist = dist
@@ -475,6 +545,42 @@ return function(ctx)
         return bestBall, bestDist
     end
 
+    bind(RunService.Stepped, function()
+        local inRun = cfg.BossNoclip
+            and isBossActive()
+            and (State.bossRunActive or (Mods.ChaseState and Mods.ChaseState.state == "chasing" and not Mods.ChaseState.reachedSafe))
+
+        if inRun then
+            if not noclipActive then
+                noclipActive = true
+                local deco = Workspace:FindFirstChild("BossDeco")
+                if deco then
+                    for _, d in ipairs(deco:GetDescendants()) do
+                        if d:IsA("BasePart") and d.CanCollide then
+                            savedDecoCollide[d] = true
+                            d.CanCollide = false
+                        end
+                    end
+                end
+            end
+            local fx = Workspace:FindFirstChild("BossChaseFX")
+            if fx then
+                attachBossFX(fx)
+            end
+            for _, plr in ipairs(Players:GetPlayers()) do
+                if plr ~= LocalPlayer and plr.Character then
+                    for _, d in ipairs(plr.Character:GetChildren()) do
+                        if d:IsA("BasePart") and d.CanCollide then
+                            d.CanCollide = false
+                        end
+                    end
+                end
+            end
+        elseif noclipActive then
+            restoreDecoCollide()
+        end
+    end, "Events.BossNoclipStep")
+
     bind(RunService.Heartbeat, function()
         local inChasing = cfg.BossStepAssist
             and isBossActive()
@@ -487,7 +593,7 @@ return function(ctx)
             end
             local char = LocalPlayer.Character
             local hum = char and char:FindFirstChildOfClass("Humanoid")
-            local tgtWS = math.min(tonumber(TUNING.BossTargetWS) or 85, 95)
+            local tgtWS = getTargetBossWS()
             if hum and hum.Health > 0 and hum.WalkSpeed < tgtWS then
                 hum.WalkSpeed = tgtWS
             end
@@ -658,11 +764,13 @@ return function(ctx)
 
     bind(ReplicatedStorage:GetAttributeChangedSignal("BossActive"), function()
         if isBossActive() then
+            attachBossFX(Workspace:FindFirstChild("BossChaseFX"))
             local r = getActiveEventReason()
             if r then
                 engageEventMode(r)
             end
         else
+            restoreDecoCollide()
             stopBossGround()
             bossAir.balls = {}
         end
@@ -683,6 +791,7 @@ return function(ctx)
     ctx.bossAir = bossAir
     ctx.oniAir = oniAir
     ctx.meteorAir = meteorAir
+    ctx.getTargetBossWS = getTargetBossWS
     ctx.countGroundBallsLeft = countGroundBallsLeft
     ctx.countAirTargetsLeft = countAirTargetsLeft
     ctx.stopBossGround = stopBossGround

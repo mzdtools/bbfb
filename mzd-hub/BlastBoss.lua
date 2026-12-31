@@ -1,8 +1,8 @@
 -- =====================================================================
---  MzD Hub v4.1 | BlastBoss.lua
+--  MzD Hub v4.2 | BlastBoss.lua
 --  Auto Blast, RingsBar steering (Oni > Boss > Golden Meteors > Meteors >
---  Rings), smooth zero-stutter Boss walk-back (JUMP! cue + SafeArea),
---  charge backoff & full postReturnWatchUntil return state machine.
+--  Rings), smart Boss walk-back (no spawning abort, Finish-rush,
+--  finishActiveChase before base return, Stampede auto-jump & BossNoclip).
 -- =====================================================================
 return function(ctx)
     local Workspace = ctx.Workspace
@@ -32,6 +32,7 @@ return function(ctx)
     local bossAir = ctx.bossAir
     local oniAir = ctx.oniAir
     local meteorAir = ctx.meteorAir
+    local getTargetBossWS = ctx.getTargetBossWS
     local countGroundBallsLeft = ctx.countGroundBallsLeft
     local stopBossGround = ctx.stopBossGround
     local engageEventMode = ctx.engageEventMode
@@ -47,6 +48,56 @@ return function(ctx)
         prevClock = 0,
         smoothLatVel = 0,
     }
+
+    local function isInAnyChase()
+        if LocalPlayer:GetAttribute("InChase") == true then
+            return true
+        end
+        local cs = Mods.ChaseState
+        if cs and (cs.state == "spawning" or cs.state == "chasing" or cs.state == "ending") and not cs.reachedSafe then
+            return true
+        end
+        return false
+    end
+
+    local function getClosestDangerDist(myPos)
+        local best = math.huge
+        local cs = Mods.ChaseState
+        if cs then
+            if cs.killTouchPart and cs.killTouchPart.Parent then
+                local dx = myPos.X - cs.killTouchPart.Position.X
+                local dz = myPos.Z - cs.killTouchPart.Position.Z
+                best = math.min(best, math.sqrt(dx * dx + dz * dz))
+            end
+            if type(cs.zombieEntries) == "table" then
+                for _, z in ipairs(cs.zombieEntries) do
+                    if z.model and z.model.Parent then
+                        local okP, piv = pcall(function()
+                            return z.model:GetPivot()
+                        end)
+                        if okP and piv then
+                            local dx = myPos.X - piv.Position.X
+                            local dz = myPos.Z - piv.Position.Z
+                            best = math.min(best, math.sqrt(dx * dx + dz * dz))
+                        end
+                    end
+                end
+            end
+        end
+        return best
+    end
+
+    local function isStampedeRingActive()
+        local fx = Workspace:FindFirstChild("BossChaseFX")
+        local r = fx and fx:FindFirstChild("BossStampedeRing")
+        if r then
+            local rk = r:FindFirstChild("Rock")
+            if rk and rk:IsA("BasePart") and rk.Position.Y > -200 then
+                return true
+            end
+        end
+        return false
+    end
 
     local function hasPendingIn(tbl)
         for _, item in pairs(tbl) do
@@ -323,6 +374,9 @@ return function(ctx)
         if not (hrp and zonePart) then
             return
         end
+        if isInAnyChase() then
+            return
+        end
         if not cfg.AutoBlast and getActiveEventReason() ~= nil then
             State.inEventZone = true
         end
@@ -342,7 +396,7 @@ return function(ctx)
             hum:MoveTo(insideCF.Position)
             local t0 = os.clock()
             local lastPos = hrp.Position
-            while State.alive and LocalPlayer:GetAttribute("InBlastZone") ~= true and os.clock() - t0 < 1.4 do
+            while State.alive and LocalPlayer:GetAttribute("InBlastZone") ~= true and not isInAnyChase() and os.clock() - t0 < 1.4 do
                 task.wait(0.15)
                 if (hrp.Position - lastPos).Magnitude < 0.4 then
                     hum.Jump = true
@@ -352,12 +406,15 @@ return function(ctx)
             end
         end
 
-        if State.alive and LocalPlayer:GetAttribute("InBlastZone") ~= true then
+        if State.alive and not isInAnyChase() and LocalPlayer:GetAttribute("InBlastZone") ~= true then
             enterBlastZone(char, hrp, hum, zonePart, 5.5, "Blast.TouchEnter", 0.15)
         end
     end
 
     local function ensureInBlastZone()
+        if isInAnyChase() then
+            return false
+        end
         if LocalPlayer:GetAttribute("InBlastZone") == true then
             return true
         end
@@ -373,29 +430,24 @@ return function(ctx)
 
     local lastBossRunTick = 0
 
-    local function runBackCollectingBossBalls()
+    local function finishActiveChase()
         local startT = os.clock()
-        local lastProgressT = startT
         local lastMoveToT = 0
-        local lastTargetPos = nil
-        local lastPos = nil
-        local wasDodging = false
-        local savedWS = nil
         local lastJumpTick = 0
-        local targetWS = math.min(tonumber(TUNING.BossTargetWS) or 85, 95)
-        local lookAheadDist = math.max(tonumber(TUNING.BossWallRayDist) or 22, 26)
+        local lastPos = nil
+        local lastProgressT = startT
 
         State.bossRunActive = true
-        State.bossRuns = State.bossRuns + 1
-        State.currentMode = "BOSS RUN"
+        State.currentMode = "CHASE -> SAFE"
 
         local ok, err = pcall(function()
-            while State.alive and isBlastFarmingActive() and cfg.BossBallMagnet and not State.blastInFlight do
-                local chasing = Mods.ChaseState and Mods.ChaseState.state == "chasing" and not Mods.ChaseState.reachedSafe
-                if not isBossActive() and countGroundBallsLeft() == 0 and not chasing then
+            while State.alive and isInAnyChase() do
+                local cs = Mods.ChaseState
+                local stateName = cs and cs.state
+                if cs and cs.reachedSafe then
                     break
                 end
-                if (os.clock() - startT) > TUNING.BossRunTimeout then
+                if (os.clock() - startT) > 35 then
                     break
                 end
 
@@ -405,7 +457,113 @@ return function(ctx)
                 if not (char and hrp and hum and hum.Health > 0) then
                     break
                 end
-                if hrp.Anchored then
+
+                if stateName == "spawning" or (hrp.Anchored and stateName ~= "chasing") then
+                    startT = os.clock()
+                    lastProgressT = startT
+                    lastPos = nil
+                    task.wait(0.05)
+                    continue
+                end
+
+                if hrp.Anchored and stateName == "chasing" then
+                    hrp.Anchored = false
+                end
+                if hum.Sit then hum.Sit = false end
+                if hum.PlatformStand then hum.PlatformStand = false end
+
+                local goalPos = getSafeAreaPos()
+                if not goalPos then
+                    break
+                end
+
+                local myPos = hrp.Position
+                local now = os.clock()
+                local flashGui = PlayerGui:FindFirstChild("BossChaseFlash")
+                local cue = flashGui and flashGui:FindFirstChild("BossCue")
+                local cueJump = cue and cue.Text == "JUMP!" and cue.TextTransparency < 0.8
+                if (cueJump or isStampedeRingActive()) and (now - lastJumpTick) > 0.4 then
+                    lastJumpTick = now
+                    hum.Jump = true
+                end
+
+                local dest = Vector3.new(goalPos.X, myPos.Y, goalPos.Z)
+                if (now - lastMoveToT) >= 0.14 then
+                    hum:MoveTo(dest)
+                    lastMoveToT = now
+                end
+
+                if lastPos then
+                    if (myPos - lastPos).Magnitude >= 0.4 then
+                        lastProgressT = now
+                    elseif (now - lastProgressT) > 0.35 and (now - lastJumpTick) > 0.4 then
+                        lastJumpTick = now
+                        hum.Jump = true
+                    end
+                end
+                lastPos = myPos
+                task.wait(0.04)
+            end
+        end)
+
+        if not ok and logDiag then
+            logDiag("ERR", "Boss.FinishChase", err)
+        end
+        State.bossRunActive = false
+    end
+
+    local function runBackCollectingBossBalls()
+        local startT = os.clock()
+        local lastProgressT = startT
+        local lastMoveToT = 0
+        local lastTargetPos = nil
+        local lastPos = nil
+        local wasDodging = false
+        local savedWS = nil
+        local lastJumpTick = 0
+        local lookAheadDist = math.max(tonumber(TUNING.BossWallRayDist) or 34, 34)
+        local runTick = tonumber(TUNING.BossRunTick) or 0.03
+        local runTimeout = tonumber(TUNING.BossRunTimeout) or 35
+        local stuckAbort = tonumber(TUNING.BossStuckAbortSec) or 4.0
+
+        State.bossRunActive = true
+        State.bossRuns = State.bossRuns + 1
+        State.currentMode = "BOSS RUN"
+
+        local ok, err = pcall(function()
+            while State.alive and (isBlastFarmingActive() or isInAnyChase()) and cfg.BossBallMagnet and not State.blastInFlight do
+                local cs = Mods.ChaseState
+                local stateName = cs and cs.state
+                local spawning = (stateName == "spawning")
+                local chasing = (stateName == "chasing") and not (cs and cs.reachedSafe)
+                if cs and cs.reachedSafe then
+                    break
+                end
+                if not isBossActive() and countGroundBallsLeft() == 0 and not chasing and not spawning then
+                    break
+                end
+
+                local char = LocalPlayer.Character
+                local hrp = char and char:FindFirstChild("HumanoidRootPart")
+                local hum = char and char:FindFirstChildOfClass("Humanoid")
+                if not (char and hrp and hum and hum.Health > 0) then
+                    break
+                end
+
+                -- Wait cleanly through spawn cinematic without aborting or un-anchoring
+                if spawning or (hrp.Anchored and not chasing) then
+                    startT = os.clock()
+                    lastProgressT = startT
+                    lastPos = nil
+                    task.wait(0.05)
+                    continue
+                end
+
+                if (os.clock() - startT) > runTimeout then
+                    break
+                end
+
+                if hrp.Anchored and chasing then
                     hrp.Anchored = false
                 end
                 if hum.Sit then
@@ -416,7 +574,8 @@ return function(ctx)
                 end
 
                 if cfg.BossStepAssist then
-                    if savedWS == nil and hum.WalkSpeed >= 16 then
+                    local targetWS = getTargetBossWS and getTargetBossWS() or math.min(tonumber(TUNING.BossTargetWS) or 520, 620)
+                    if savedWS == nil and hum.WalkSpeed >= 40 then
                         savedWS = hum.WalkSpeed
                     end
                     if hum.WalkSpeed < targetWS then
@@ -427,7 +586,8 @@ return function(ctx)
                 local now = os.clock()
                 local flashGui = PlayerGui:FindFirstChild("BossChaseFlash")
                 local cue = flashGui and flashGui:FindFirstChild("BossCue")
-                if cue and cue.Text == "JUMP!" and cue.TextTransparency < 0.8 and (now - lastJumpTick) > 0.35 then
+                local cueJump = cue and cue.Text == "JUMP!" and cue.TextTransparency < 0.8
+                if (cueJump or isStampedeRingActive()) and (now - lastJumpTick) > 0.4 then
                     lastJumpTick = now
                     hum.Jump = true
                 end
@@ -443,7 +603,11 @@ return function(ctx)
                     end
                 end
 
-                local targetBall = pickNextGroundBall(myPos, math.huge, trackDir)
+                -- After 8s of chasing or if danger is close behind, sprint straight to SafeArea
+                local elapsedRun = now - startT
+                local dangerDist = getClosestDangerDist(myPos)
+                local rushFinish = chasing and (elapsedRun >= 8.0 or dangerDist < 55)
+                local targetBall = (not rushFinish) and pickNextGroundBall(myPos, math.huge, trackDir) or nil
                 local goalPos = nil
                 if targetBall then
                     goalPos = targetBall.pos
@@ -458,25 +622,28 @@ return function(ctx)
 
                 local flatToGoal = Vector3.new(goalPos.X - myPos.X, 0, goalPos.Z - myPos.Z)
                 local dist = flatToGoal.Magnitude
-                if dist <= 1.0 then
+                local arriveDist = targetBall and 4.0 or 1.0
+                if dist <= arriveDist then
                     if targetBall then
                         targetBall.visitedAt = now
-                        task.wait(0.04)
+                        task.wait(0.02)
                         continue
                     else
                         break
                     end
                 end
 
+                local clampedForward = false
                 local desiredDir = flatToGoal.Unit
                 if desiredDir:Dot(trackDir) < 0.1 then
                     desiredDir = trackDir
+                    clampedForward = true
                 end
 
                 local moveDir = desiredDir
                 local dodged = false
                 local needJump = false
-                if cfg.BossAvoidWalls then
+                if cfg.BossAvoidWalls and not cfg.BossNoclip then
                     moveDir, dodged, needJump = findAvoidDir(myPos, desiredDir, lookAheadDist, char)
                     if dodged and not wasDodging then
                         State.bossWallDodges = State.bossWallDodges + 1
@@ -486,17 +653,20 @@ return function(ctx)
                         lastJumpTick = now
                         hum.Jump = true
                     end
+                else
+                    wasDodging = false
                 end
 
                 bossGround.preferredDir = moveDir
                 local moveDest
-                if dodged then
-                    moveDest = Vector3.new(myPos.X + moveDir.X * 26, myPos.Y, myPos.Z + moveDir.Z * 26)
+                if dodged or clampedForward then
+                    moveDest = Vector3.new(myPos.X + moveDir.X * 60, myPos.Y, myPos.Z + moveDir.Z * 60)
                 else
                     moveDest = Vector3.new(goalPos.X, myPos.Y, goalPos.Z)
                 end
 
                 local shouldRefreshMoveTo = dodged
+                    or clampedForward
                     or (now - lastMoveToT) >= 0.14
                     or not lastTargetPos
                     or (moveDest - lastTargetPos).Magnitude > 4
@@ -515,13 +685,13 @@ return function(ctx)
                             lastJumpTick = now
                             hum.Jump = true
                         end
-                        if stuckDur > TUNING.BossStuckAbortSec then
+                        if stuckDur > stuckAbort then
                             break
                         end
                     end
                 end
                 lastPos = myPos
-                task.wait(0.06)
+                task.wait(runTick)
             end
         end)
 
@@ -536,11 +706,11 @@ return function(ctx)
             local char = LocalPlayer.Character
             local hum = char and char:FindFirstChildOfClass("Humanoid")
             local hrp = char and char:FindFirstChild("HumanoidRootPart")
-            local stillChasing = Mods.ChaseState and Mods.ChaseState.state == "chasing" and not Mods.ChaseState.reachedSafe
-            if hum and savedWS and savedWS > 0 and not stillChasing then
+            local stillChasing = isInAnyChase()
+            if hum and savedWS and savedWS >= 40 and not stillChasing then
                 hum.WalkSpeed = savedWS
             end
-            if hum and hrp and not isBlastFarmingActive() then
+            if hum and hrp and not stillChasing and not isBlastFarmingActive() then
                 hum:MoveTo(hrp.Position)
             end
         end)
@@ -786,16 +956,29 @@ return function(ctx)
                         engageEventMode(evReason)
                     end
 
+                    -- Never interrupt/teleport/charge during an active spawn or chase!
+                    if isInAnyChase() then
+                        chargeFailCount = 0
+                        if cfg.BossBallMagnet and isBossActive() then
+                            runBackCollectingBossBalls()
+                        else
+                            finishActiveChase()
+                        end
+                        return
+                    end
+
                     if checkAndSellIfFull() then
                         task.wait(0.4)
                     else
                         if cfg.BossBallMagnet and isBossActive() and countGroundBallsLeft() > 0 and (os.clock() - lastBossRunTick) >= TUNING.BossRunCooldown then
                             runBackCollectingBossBalls()
-                            State.needsZoneReset = true
-                            State.forceHardReset = false
+                            if not isInAnyChase() then
+                                State.needsZoneReset = true
+                                State.forceHardReset = false
+                            end
                         end
 
-                        if State.alive and isBlastFarmingActive() and State.needsZoneReset then
+                        if State.alive and isBlastFarmingActive() and not isInAnyChase() and State.needsZoneReset then
                             local useHard = State.forceHardReset
                             State.needsZoneReset = false
                             State.forceHardReset = false
@@ -807,7 +990,7 @@ return function(ctx)
                             end
                         end
 
-                        if State.alive and isBlastFarmingActive() and ensureInBlastZone() then
+                        if State.alive and isBlastFarmingActive() and not isInAnyChase() and ensureInBlastZone() then
                             if evReason then
                                 State.currentMode = evReason
                             elseif isBossActive() then
@@ -823,10 +1006,16 @@ return function(ctx)
                             end)
 
                             local deadline = os.clock() + TUNING.ChargeTimeout
-                            while State.alive and latestNonce == nil and os.clock() < deadline and isBlastFarmingActive() do
+                            while State.alive and latestNonce == nil and os.clock() < deadline and isBlastFarmingActive() and not isInAnyChase() do
                                 task.wait(0.03)
                             end
                             chargeWaiting = false
+
+                            if isInAnyChase() then
+                                latestNonce = nil
+                                chargeFailCount = 0
+                                return
+                            end
 
                             if State.alive and latestNonce ~= nil and isBlastFarmingActive() then
                                 chargeFailCount = 0
@@ -866,11 +1055,25 @@ return function(ctx)
                                 end
                             end
                         else
-                            task.wait(0.4)
+                            task.wait(0.25)
                         end
                     end
                 else
                     chargeFailCount = 0
+                    -- Wait until any active Zombie/Boss chase finishes cleanly before returning to base!
+                    if isInAnyChase() and not State.blastInFlight then
+                        if cfg.BossBallMagnet and isBossActive() then
+                            runBackCollectingBossBalls()
+                        else
+                            finishActiveChase()
+                        end
+                        if not isInAnyChase() and not cfg.AutoBlast and cfg.ReturnAfterEvent and State.inEventZone then
+                            State.pendingEventReturn = true
+                        end
+                        task.wait(0.15)
+                        return
+                    end
+
                     if cfg.AutoBlast or not cfg.ReturnAfterEvent then
                         if State.pendingEventReturn then
                             if cfg.AutoBlast then
@@ -1113,6 +1316,8 @@ return function(ctx)
                     if not State.blastInFlight and not State.bossRunActive then
                         if State.pendingEventReturn and cfg.ReturnAfterEvent and not cfg.AutoBlast then
                             State.currentMode = "RETURNING"
+                        elseif State.gachaActive then
+                            State.currentMode = "GACHA EVENT"
                         elseif cfg.AutoBookTrain then
                             State.currentMode = "TRAINING"
                         elseif cfg.AutoRebirth then

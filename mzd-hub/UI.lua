@@ -791,9 +791,11 @@ return function(ctx)
             mkToggle(pageTrain, "Auto Open Boss Cases", "Opent BossCase in batches van max 20 (buiten vlucht)", "AutoOpenBossCases", 6)
             mkToggle(pageTrain, "Auto Brain Potion (Bonus Zone)", "Activeert X2BrainPotion bij actieve multiplier TrainingZone", "AutoBrainPotionInZone", 7)
             mkToggle(pageTrain, "Auto Cash Potion (Alles opmaken)", "Maakt alle X2CashPotion op + activeert elke nieuwe direct", "AutoCashPotionAll", 8)
+            mkToggle(pageTrain, "Auto Blast Potion (Per Event)", "1x X2BlastPotion bij event · stapelt niet als al actief", "AutoBlastPotionInEvent", 9)
+            mkToggle(pageTrain, "Auto Luck Potion (Per Event)", "1x X2LuckPotion bij event · stapelt niet als al actief", "AutoLuckPotionInEvent", 10)
 
             local collectingBtn, collectBtnSeq = false, 0
-            mkBtn(pageTrain, "Collect All Cash Nu", C.BtnTeal, 9, function(b, st)
+            mkBtn(pageTrain, "Collect All Cash Nu", C.BtnTeal, 11, function(b, st)
                 if collectingBtn then return end
                 collectingBtn = true
                 collectBtnSeq += 1
@@ -813,7 +815,7 @@ return function(ctx)
                 end)
             end)
 
-            local slotsCard = mkCard(pageTrain, 20, 10)
+            local slotsCard = mkCard(pageTrain, 20, 12)
             slotsCard.AutomaticSize = Enum.AutomaticSize.Y
             local scP = Instance.new("UIPadding", slotsCard)
             scP.PaddingTop = UDim.new(0, 8)
@@ -903,12 +905,13 @@ return function(ctx)
             mkToggle(pageBlast, "Auto Blast Farm (Altijd)", "Permanent Blast farmen (ook zonder actief event)", "AutoBlast", 1)
             mkToggle(pageBlast, "Auto Sell (Als Vol)", "Verkoopt niet-favorieten bij volle inventory", "AutoSellWhenFull", 2)
             mkToggle(pageBlast, "Boss Ball Run & Luchtballen", "Loopt soepel langs alle grondballen (8.5-stud check)", "BossBallMagnet", 3)
-            mkToggle(pageBlast, "Fast WalkSpeed (Geen Slow)", "Houdt pure WalkSpeed vast zonder CFrame stutter", "BossStepAssist", 4)
-            mkToggle(pageBlast, "Ontwijk BossLava & BossTarget", "OBB-check ontwijkt muren/markers + JUMP! cue", "BossAvoidWalls", 5)
-            mkToggle(pageBlast, "Dichtstbijzijnde Lucht-target Eerst", "Aan = dichtstbijzijnde · Uit = Oni>Boss>Meteor>Ring", "AirTargetClosestFirst", 6)
-            mkToggle(pageBlast, "Skip Drop & Chase Cutscenes", "Slaat dozen/totem popups & boss-intro direct over", "SkipAllCutscenes", 7)
+            mkToggle(pageBlast, "Fast WalkSpeed (Geen Slow)", "Houdt 2x/hoge WalkSpeed vast zonder CFrame stutter", "BossStepAssist", 4)
+            mkToggle(pageBlast, "Ontwijk BossLava & BossTarget", "OBB-ontwijking (indien Noclip uit) + JUMP! cue", "BossAvoidWalls", 5)
+            mkToggle(pageBlast, "Boss Obstakel Noclip", "Negeert BossLava-muren (0 knockback), BossDeco & spelers", "BossNoclip", 6)
+            mkToggle(pageBlast, "Dichtstbijzijnde Lucht-target Eerst", "Aan = dichtstbijzijnde · Uit = Oni>Boss>Meteor>Ring", "AirTargetClosestFirst", 7)
+            mkToggle(pageBlast, "Skip Drop & Chase Cutscenes", "Slaat dozen/totem popups & boss-intro direct over", "SkipAllCutscenes", 8)
 
-            local bCard = mkCard(pageBlast, 56, 8)
+            local bCard = mkCard(pageBlast, 56, 9)
             mkLabel(bCard, "LIVE BOSS & ONI VLIEG STATUS", UDim2.new(1, -20, 0, 14), UDim2.fromOffset(10, 7), Enum.Font.Code, 10, C.Cyan)
             bossInfoLbl = mkLabel(bCard, "—", UDim2.new(1, -20, 0, 26), UDim2.fromOffset(10, 24), Enum.Font.GothamMedium, 11, C.Text)
             bossInfoLbl.TextTruncate = Enum.TextTruncate.AtEnd
@@ -933,7 +936,7 @@ return function(ctx)
             statTimeVal = mkCell(0.00, 0.22, "SESSIEDUUR")
             statZoneVal = mkCell(0.22, 0.34, "TRAININGZONE")
             statInvVal = mkCell(0.56, 0.22, "INVENTORY")
-            statPotVal = mkCell(0.78, 0.22, "POTIONS")
+            statPotVal = mkCell(0.78, 0.22, "POT (B·C·BL·L)")
 
             local gridHolder = Instance.new("Frame", pageSystem)
             gridHolder.Size = UDim2.new(1, -2, 0, 112)
@@ -1011,9 +1014,9 @@ return function(ctx)
                         math.max(0, math.floor(tonumber(cfg.GachaReserveBlasts) or 0)),
                         State.gachaGames or 0, State.gachaWins or 0,
                         tonumber(LocalPlayer:GetAttribute("Blast")) or 0),
-                    string.format("Boek: %s | Gekocht:%d | X2:%d | Rewards:%d | CashSlots:%d | Upgrades:%d | Base:%d/%d | Potions(B:%d C:%d)",
+                    string.format("Boek: %s | Gekocht:%d | X2:%d | Rewards:%d | CashSlots:%d | Upgrades:%d | Base:%d/%d | Potions(Br:%d Ca:%d Bl:%d Lu:%d)",
                         State.bestBook, State.booksBought, State.x2Claims, State.rewardsClaimed, State.cashCollectedCount or 0, State.upgrades, State.maxedCount, State.placedCount,
-                        State.brainPotionsUsed or 0, State.cashPotionsUsed or 0),
+                        State.brainPotionsUsed or 0, State.cashPotionsUsed or 0, State.blastPotionsUsed or 0, State.luckPotionsUsed or 0),
                     string.format("Blasts:%d | Ringen:%d | Meteors:%d (Owned:%s VolcUp:%d) | BossCases:%d | Skips:%d",
                         State.totalBlasts, State.ringsHit, State.meteorsHit or 0, tostring(LocalPlayer:GetAttribute("Meteors") or 0), State.volcanoUpgrades or 0, State.bossCasesOpened or 0, State.chaseSkips),
                     string.format("BossRuns:%d | BossBallen:%d (G:%d L:%d D:%d) HP:%s/%s",
@@ -1095,7 +1098,7 @@ return function(ctx)
         local function setColor(obj, prop, col) if obj[prop] ~= col then obj[prop] = col end end
 
         local function modeCol(m)
-            if m == "BOSS EVENT" or m == "BOSS RUN" or m == "BOSS BLAST" or m == "LUCKY ONI" or m == "GACHA EVENT" then return C.Amber, true
+            if m == "BOSS EVENT" or m == "BOSS RUN" or m == "BOSS BLAST" or m == "LUCKY ONI" or m == "GACHA EVENT" or m == "CHASE -> SAFE" then return C.Amber, true
             elseif m == "CANDY STORM" or string.find(m, "X", 1, true) or m == "FAST-TP" or m == "VERKOPEN" then return C.Mint, true
             elseif m == "TRAINING" or m == "REBIRTH" then return C.Cyan, false else return C.Muted, false end
         end
@@ -1272,7 +1275,11 @@ return function(ctx)
                         setTxt(UI.statInvVal, string.format("%d / %d", invC, invM))
                         setColor(UI.statInvVal, "TextColor3", C.Text)
                     end
-                    setTxt(UI.statPotVal, string.format("B:%d · C:%d", State.brainPotionsUsed or 0, State.cashPotionsUsed or 0))
+                    setTxt(UI.statPotVal, string.format("%d·%d·%d·%d",
+                        State.brainPotionsUsed or 0,
+                        State.cashPotionsUsed or 0,
+                        State.blastPotionsUsed or 0,
+                        State.luckPotionsUsed or 0))
                     setTxt(UI.stBlasts, tostring(State.totalBlasts))
                     setTxt(UI.stBlastsSub, string.format("Met:%d", State.meteorsHit or 0))
                     setTxt(UI.stRings, tostring(State.ringsHit))

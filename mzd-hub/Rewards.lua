@@ -2,7 +2,7 @@
 --  MzD Hub v4.2 | Rewards.lua
 --  Auto Wheel Spin, Playtime/Daily/FreePipi/Offline/ComeBack Rewards,
 --  Exact Lucky Oni Auto-Roll, Auto-Open BossCase, Auto Volcano Upgrades,
---  Silent Anti-AFK, Watchdog & Auto Potions (Gacha-aware).
+--  Silent Anti-AFK, Watchdog & Auto Potions (Blast/Luck per event, no stack).
 -- =====================================================================
 return function(ctx)
     local ReplicatedStorage = ctx.ReplicatedStorage
@@ -23,6 +23,7 @@ return function(ctx)
     local safeCall = ctx.safeCall
     local writeWatchdog = ctx.writeWatchdog
     local getServerNow = ctx.getServerNow or os.time
+    local getActiveEventReason = ctx.getActiveEventReason
     local isBlastFarmingActive = ctx.isBlastFarmingActive
     local equipBestBookNow = ctx.equipBestBookNow
 
@@ -640,14 +641,20 @@ return function(ctx)
             cash = 0,
             mults = {},
         }
+        local boostSynced = {
+            blast = false,
+            luck = false,
+            brain = false,
+            cash = false,
+        }
         local toolCooldown = setmetatable({}, { __mode = "k" })
         local watchedContainers = setmetatable({}, { __mode = "k" })
-        local typeRejectUntil = { brain = 0, cash = 0 }
-        local activeBoostMsgSeq = { brain = 0, cash = 0 }
-        local needsEquip = { brain = false, cash = false }
+        local typeRejectUntil = { blast = 0, luck = 0, brain = 0, cash = 0 }
+        local activeBoostMsgSeq = { blast = 0, luck = 0, brain = 0, cash = 0 }
+        local needsEquip = { blast = false, luck = false, brain = false, cash = false }
         local lastAttemptKind = nil
         local lastAttemptAt = 0
-        local lastFireTick = { brain = 0, cash = 0 }
+        local lastFireTick = { blast = -999, luck = -999, brain = -999, cash = -999 }
         local cashWake = false
 
         local function applyBoostSync(s)
@@ -657,6 +664,7 @@ return function(ctx)
             local mults = type(s.mults) == "table" and s.mults or {}
             local now = getServerNow()
             for _, k in ipairs({ "blast", "luck", "brain", "cash" }) do
+                boostSynced[k] = true
                 local endsAt = tonumber(s[k])
                 if endsAt and endsAt > now then
                     boostState[k] = endsAt
@@ -666,6 +674,21 @@ return function(ctx)
                     boostState.mults[k] = nil
                 end
             end
+        end
+
+        local function isBoostActive(kind, epoch)
+            if (boostState[kind] or 0) > epoch then
+                return true
+            end
+            if boostSynced[kind] then
+                return false
+            end
+            local pg = LocalPlayer:FindFirstChild("PlayerGui")
+            local hud = pg and pg:FindFirstChild("HUD")
+            local ef = hud and hud:FindFirstChild("EventsFrame")
+            local ec = ef and ef:FindFirstChild("EventsContainer")
+            local card = ec and ec:FindFirstChild("Boost_" .. kind)
+            return (card ~= nil and card.Parent ~= nil and card.Visible == true)
         end
 
         if Rem.BoostSync and Rem.BoostSync:IsA("RemoteEvent") then
@@ -698,6 +721,10 @@ return function(ctx)
                     targetKind = "cash"
                 elseif string.find(lm, "brain", 1, true) then
                     targetKind = "brain"
+                elseif string.find(lm, "blast", 1, true) then
+                    targetKind = "blast"
+                elseif string.find(lm, "luck", 1, true) then
+                    targetKind = "luck"
                 elseif lastAttemptKind and (os.clock() - lastAttemptAt) <= 2.5 then
                     targetKind = lastAttemptKind
                 end
@@ -795,8 +822,12 @@ return function(ctx)
                     if consumed then
                         if kind == "brain" then
                             State.brainPotionsUsed = (State.brainPotionsUsed or 0) + 1
-                        else
+                        elseif kind == "cash" then
                             State.cashPotionsUsed = (State.cashPotionsUsed or 0) + 1
+                        elseif kind == "blast" then
+                            State.blastPotionsUsed = (State.blastPotionsUsed or 0) + 1
+                        elseif kind == "luck" then
+                            State.luckPotionsUsed = (State.luckPotionsUsed or 0) + 1
                         end
                     elseif not tempEquipped
                         and activeBoostMsgSeq[kind] == seqBefore
@@ -864,6 +895,32 @@ return function(ctx)
                         end
                     end
 
+                    local evActive = (getActiveEventReason and getActiveEventReason() ~= nil)
+                    if evActive and not State.gachaActive then
+                        local firedEventPot = false
+                        if cfg.AutoBlastPotionInEvent
+                            and now >= typeRejectUntil.blast
+                            and (now - lastFireTick.blast) >= 5.0
+                            and not isBoostActive("blast", epoch) then
+                            local blastTool = findPotionTool("X2BlastPotion", "highest", nil)
+                            if blastTool then
+                                activatePotion(blastTool, "blast")
+                                firedEventPot = true
+                            end
+                        end
+
+                        if (not firedEventPot)
+                            and cfg.AutoLuckPotionInEvent
+                            and now >= typeRejectUntil.luck
+                            and (now - lastFireTick.luck) >= 5.0
+                            and not isBoostActive("luck", epoch) then
+                            local luckTool = findPotionTool("X2LuckPotion", "highest", nil)
+                            if luckTool then
+                                activatePotion(luckTool, "luck")
+                            end
+                        end
+                    end
+
                     if cfg.AutoBrainPotionInZone
                         and State.bonusTrainZoneActive
                         and not isBlastFarmingActive()
@@ -873,7 +930,7 @@ return function(ctx)
                         and not State.gachaActive
                         and now >= typeRejectUntil.brain
                         and (now - lastFireTick.brain) >= 3.0 then
-                        local brainActive = (boostState.brain > epoch)
+                        local brainActive = isBoostActive("brain", epoch)
                         local activeBrainTier = brainActive and boostState.mults.brain or nil
                         local brainTool, brainTier = findPotionTool("X2BrainPotion", "highest", activeBrainTier)
                         if brainTool and (not brainActive or (activeBrainTier and brainTier > activeBrainTier)) then
