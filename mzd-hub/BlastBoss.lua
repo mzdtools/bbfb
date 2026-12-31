@@ -1,7 +1,7 @@
 -- =====================================================================
 --  MzD Hub v4.2 | BlastBoss.lua
 --  Auto Blast, RingsBar steering (Oni > Boss > Golden Meteors > Meteors >
---  Rings), smart Boss walk-back (no spawning abort, Finish-rush,
+--  Rings), smart Boss walk-back (no spawning abort, fixed Finish-rush,
 --  finishActiveChase before base return, Stampede auto-jump & BossNoclip).
 -- =====================================================================
 return function(ctx)
@@ -471,6 +471,9 @@ return function(ctx)
                 end
                 if hum.Sit then hum.Sit = false end
                 if hum.PlatformStand then hum.PlatformStand = false end
+                if hum.WalkSpeed < 120 then
+                    hum.WalkSpeed = 120
+                end
 
                 local goalPos = getSafeAreaPos()
                 if not goalPos then
@@ -603,10 +606,10 @@ return function(ctx)
                     end
                 end
 
-                -- After 8s of chasing or if danger is close behind, sprint straight to SafeArea
+                -- After 8s of chasing (or after 2s grace if danger is within 30 studs), sprint straight to SafeArea
                 local elapsedRun = now - startT
                 local dangerDist = getClosestDangerDist(myPos)
-                local rushFinish = chasing and (elapsedRun >= 8.0 or dangerDist < 55)
+                local rushFinish = chasing and (elapsedRun >= 8.0 or (elapsedRun >= 2.0 and dangerDist < 30))
                 local targetBall = (not rushFinish) and pickNextGroundBall(myPos, math.huge, trackDir) or nil
                 local goalPos = nil
                 if targetBall then
