@@ -9,10 +9,12 @@ local REMOTE_BASE_URL = "https://raw.githubusercontent.com/mzdtools/bbfb/refs/he
 local MODULES = {
     "Core.lua",
     "Training.lua",
+    "Base.lua",
     "ModifierEvents.lua",
     "BossChase.lua",
     "BlastBoss.lua",
     "Rewards.lua",
+    "System.lua",
     "Gacha.lua",
     "UI.lua",
 }

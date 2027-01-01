@@ -39,6 +39,7 @@ return function(ctx)
     local savedReturnCF = nil
     local closedMachine = nil
     local lastTriedGapIdx = 1
+    local lastStartTick = 0
     local STAND_GAPS = { 3.0, 1.6, 0.5 }
     local standIgnoreBuf = {}
 
@@ -313,10 +314,11 @@ return function(ctx)
         end)
     end
 
-    local function leaveSession(returnAfter, statusMsg)
+    local function leaveSession(returnAfter, statusMsg, holdSec)
         local wasIn = inSession
         inSession = false
         State.gachaActive = false
+        State.gachaHoldUntil = (not returnAfter and holdSec and holdSec > 0) and (os.clock() + holdSec) or 0
         currentPile = {}
         currentGeo = nil
         notifyEnded = false
@@ -559,11 +561,23 @@ return function(ctx)
                     return
                 end
 
+                local playCooldown = (gc.Plays and tonumber(gc.Plays.Cooldown)) or 3
+                local sinceStart = os.clock() - lastStartTick
+                if lastStartTick > 0 and sinceStart < playCooldown then
+                    local remain = math.max(0.15, (playCooldown - sinceStart) + 0.1)
+                    State.gachaStatus = string.format("Cooldown (%.1fs)", remain)
+                    waitSec = math.min(remain, 1.0)
+                    return
+                end
+
                 local dropLog, usedTicks, estErr = buildDropLog(simMod, currentGeo, gc.Round, target)
                 local okS, sRes = invokeGacha("Gacha.Start", "Start")
                 if not (okS and type(sRes) == "table" and sRes.ok) then
                     local sErr = (okS and type(sRes) == "table" and tostring(sRes.err or "")) or "error"
-                    if sErr == "closed" then
+                    if sErr == "wait" then
+                        State.gachaStatus = "Wachten op cooldown..."
+                        waitSec = 0.5
+                    elseif sErr == "closed" then
                         closedMachine = machine
                         leaveSession(true, "Event afgelopen")
                     elseif sErr == "closing" then
@@ -578,6 +592,7 @@ return function(ctx)
                     end
                     return
                 end
+                lastStartTick = os.clock()
 
                 local tickSec = tonumber(gc.Round.Tick) or (1 / 60)
                 local aimWait = math.max(0.25, usedTicks * tickSec)
@@ -618,16 +633,18 @@ return function(ctx)
                         currentPile = dRes.nextPile
                     end
                     if wonTotem then
-                        leaveSession(false, "Totem openen (" .. wonInfo .. ")")
+                        leaveSession(false, "Totem openen (" .. wonInfo .. ")", 3.5)
                         waitSec = 0.8
                     else
-                        waitSec = 0.6
+                        local since = os.clock() - lastStartTick
+                        waitSec = math.max(0.4, (playCooldown - since) + 0.1)
                     end
                 else
+                    local dErr = (okD and type(dRes) == "table" and tostring(dRes.err or dRes.ok)) or tostring(dRes)
                     if logDiag then
-                        logDiag("WARN", "Gacha.Drop", "Drop failed -> re-joining")
+                        logDiag("WARN", "Gacha.Drop", "Drop failed (err=" .. dErr .. ") -> re-joining")
                     end
-                    leaveSession(false, "Drop fout, retry...")
+                    leaveSession(false, "Drop fout, retry...", 3.5)
                     waitSec = 1.5
                 end
             end)

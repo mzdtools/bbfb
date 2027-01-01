@@ -993,7 +993,7 @@ return function(ctx)
                             end
                         end
 
-                        if State.alive and isBlastFarmingActive() and not isInAnyChase() and ensureInBlastZone() then
+                        if State.alive and isBlastFarmingActive() and not isInAnyChase() and LocalPlayer:GetAttribute("DropBusy") ~= true and ensureInBlastZone() then
                             if evReason then
                                 State.currentMode = evReason
                             elseif isBossActive() then

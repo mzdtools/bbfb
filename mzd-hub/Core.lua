@@ -277,6 +277,7 @@ return function(ctx)
 
         -- Gacha / ClawMachineEvent state
         gachaActive = false,
+        gachaHoldUntil = 0,
         gachaGames = 0,
         gachaWins = 0,
         gachaStatus = "Stand-by",
@@ -594,6 +595,10 @@ return function(ctx)
         Rem.PlaytimeSync = RewardsRem and RewardsRem:FindFirstChild("PlaytimeSync")
         Rem.DailySync = RewardsRem and RewardsRem:FindFirstChild("DailySync")
         Rem.ShowReward = RewardsRem and RewardsRem:FindFirstChild("ShowReward")
+
+        local ShopRem = Remotes and Remotes:FindFirstChild("Shop")
+        Rem.ClaimFreeBrainrot = ShopRem and ShopRem:FindFirstChild("ClaimFreeBrainrot")
+        Rem.FreeBrainrotState = ShopRem and ShopRem:FindFirstChild("FreeBrainrotState")
     end
 
     local Mods = {}
