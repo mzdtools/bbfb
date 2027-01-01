@@ -1,8 +1,8 @@
 -- =====================================================================
 --  MzD Hub v4.2 | BlastBoss.lua
---  Auto Blast, RingsBar steering (Oni > Boss > Golden Meteors > Meteors >
---  Rings), smart Boss walk-back (no spawning abort, fixed Finish-rush,
---  finishActiveChase before base return, Stampede auto-jump & BossNoclip).
+--  Auto Blast (full v4.1 FAST-TP speed), RingsBar steering,
+--  smart Boss walk-back (BossNoclip, Finish-rush, no spawning abort)
+--  & clean post-event chase finish before returning to base.
 -- =====================================================================
 return function(ctx)
     local Workspace = ctx.Workspace
@@ -58,6 +58,10 @@ return function(ctx)
             return true
         end
         return false
+    end
+
+    local function isBossChasing()
+        return cfg.BossBallMagnet and isBossActive() and isInAnyChase()
     end
 
     local function getClosestDangerDist(myPos)
@@ -374,7 +378,7 @@ return function(ctx)
         if not (hrp and zonePart) then
             return
         end
-        if isInAnyChase() then
+        if isBossChasing() then
             return
         end
         if not cfg.AutoBlast and getActiveEventReason() ~= nil then
@@ -396,7 +400,7 @@ return function(ctx)
             hum:MoveTo(insideCF.Position)
             local t0 = os.clock()
             local lastPos = hrp.Position
-            while State.alive and LocalPlayer:GetAttribute("InBlastZone") ~= true and not isInAnyChase() and os.clock() - t0 < 1.4 do
+            while State.alive and LocalPlayer:GetAttribute("InBlastZone") ~= true and not isBossChasing() and os.clock() - t0 < 1.4 do
                 task.wait(0.15)
                 if (hrp.Position - lastPos).Magnitude < 0.4 then
                     hum.Jump = true
@@ -406,13 +410,13 @@ return function(ctx)
             end
         end
 
-        if State.alive and not isInAnyChase() and LocalPlayer:GetAttribute("InBlastZone") ~= true then
+        if State.alive and not isBossChasing() and LocalPlayer:GetAttribute("InBlastZone") ~= true then
             enterBlastZone(char, hrp, hum, zonePart, 5.5, "Blast.TouchEnter", 0.15)
         end
     end
 
     local function ensureInBlastZone()
-        if isInAnyChase() then
+        if isBossChasing() then
             return false
         end
         if LocalPlayer:GetAttribute("InBlastZone") == true then
@@ -471,8 +475,9 @@ return function(ctx)
                 end
                 if hum.Sit then hum.Sit = false end
                 if hum.PlatformStand then hum.PlatformStand = false end
-                if hum.WalkSpeed < 120 then
-                    hum.WalkSpeed = 120
+                local fastWS = getTargetBossWS and getTargetBossWS() or 520
+                if hum.WalkSpeed < fastWS then
+                    hum.WalkSpeed = fastWS
                 end
 
                 local goalPos = getSafeAreaPos()
@@ -959,14 +964,10 @@ return function(ctx)
                         engageEventMode(evReason)
                     end
 
-                    -- Never interrupt/teleport/charge during an active spawn or chase!
-                    if isInAnyChase() then
+                    -- Only yield/run back on foot during active Boss Event chases
+                    if isBossChasing() then
                         chargeFailCount = 0
-                        if cfg.BossBallMagnet and isBossActive() then
-                            runBackCollectingBossBalls()
-                        else
-                            finishActiveChase()
-                        end
+                        runBackCollectingBossBalls()
                         return
                     end
 
@@ -975,13 +976,13 @@ return function(ctx)
                     else
                         if cfg.BossBallMagnet and isBossActive() and countGroundBallsLeft() > 0 and (os.clock() - lastBossRunTick) >= TUNING.BossRunCooldown then
                             runBackCollectingBossBalls()
-                            if not isInAnyChase() then
+                            if not isBossChasing() then
                                 State.needsZoneReset = true
                                 State.forceHardReset = false
                             end
                         end
 
-                        if State.alive and isBlastFarmingActive() and not isInAnyChase() and State.needsZoneReset then
+                        if State.alive and isBlastFarmingActive() and not isBossChasing() and State.needsZoneReset then
                             local useHard = State.forceHardReset
                             State.needsZoneReset = false
                             State.forceHardReset = false
@@ -993,7 +994,7 @@ return function(ctx)
                             end
                         end
 
-                        if State.alive and isBlastFarmingActive() and not isInAnyChase() and LocalPlayer:GetAttribute("DropBusy") ~= true and ensureInBlastZone() then
+                        if State.alive and isBlastFarmingActive() and not isBossChasing() and ensureInBlastZone() then
                             if evReason then
                                 State.currentMode = evReason
                             elseif isBossActive() then
@@ -1009,12 +1010,12 @@ return function(ctx)
                             end)
 
                             local deadline = os.clock() + TUNING.ChargeTimeout
-                            while State.alive and latestNonce == nil and os.clock() < deadline and isBlastFarmingActive() and not isInAnyChase() do
+                            while State.alive and latestNonce == nil and os.clock() < deadline and isBlastFarmingActive() and not isBossChasing() do
                                 task.wait(0.03)
                             end
                             chargeWaiting = false
 
-                            if isInAnyChase() then
+                            if isBossChasing() then
                                 latestNonce = nil
                                 chargeFailCount = 0
                                 return

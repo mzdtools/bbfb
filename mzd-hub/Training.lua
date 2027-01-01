@@ -1,7 +1,7 @@
 -- =====================================================================
 --  MzD Hub v4.2 | Training.lua
 --  Book Training (BookShopClient/BookConfig match), Bonus TrainingZone TP,
---  Auto Rebirth, Base Auto-Max & Auto Collect Base Cash (Gacha & Chase-aware).
+--  Auto Rebirth & helpers (Gacha & Chase-aware; Book Training active in Gacha).
 -- =====================================================================
 return function(ctx)
     local HttpService = game:GetService("HttpService")
@@ -328,7 +328,7 @@ return function(ctx)
             if not (State.alive and cfg.AutoBookTrain) then
                 return
             end
-            if isBlastFarmingActive() or State.blastInFlight or State.bossRunActive or State.pendingEventReturn or isGachaBusy() or isChaseOrLocked() or LocalPlayer:GetAttribute("DropBusy") == true then
+            if isBlastFarmingActive() or State.blastInFlight or State.bossRunActive or State.pendingEventReturn or isChaseOrLocked() or LocalPlayer:GetAttribute("DropBusy") == true then
                 equipRetryCount = 0
                 lastEquipAttemptTick = 0
                 return
@@ -344,7 +344,7 @@ return function(ctx)
                 lastEquipAttemptTick = 0
                 return
             end
-            if not State.trainReturnCF and (not State.homeCF or (hrp.Position - State.homeCF.Position).Magnitude <= 90) then
+            if not isGachaBusy() and not State.trainReturnCF and (not State.homeCF or (hrp.Position - State.homeCF.Position).Magnitude <= 90) then
                 State.lastTrainCF = CFrame.new(hrp.Position)
             end
 
@@ -478,7 +478,7 @@ return function(ctx)
 
         bind(LocalPlayer:GetAttributeChangedSignal("OwnedBooks"), function()
             invalidateBookSync(false)
-            if cfg.AutoBookTrain and not State.pendingEventReturn and not isGachaBusy() and not isChaseOrLocked() then
+            if cfg.AutoBookTrain and not State.pendingEventReturn and not isChaseOrLocked() then
                 task.delay(0.25, equipBestBookNow)
             end
         end, "Training.OwnedBooksChanged")
@@ -486,7 +486,7 @@ return function(ctx)
         bind(LocalPlayer:GetAttributeChangedSignal("InventoryLocked"), function()
             if LocalPlayer:GetAttribute("InventoryLocked") ~= true then
                 invalidateBookSync(false)
-                if cfg.AutoBookTrain and not isBlastFarmingActive() and not State.blastInFlight and not State.bossRunActive and not State.pendingEventReturn and not isGachaBusy() and not isChaseOrLocked() then
+                if cfg.AutoBookTrain and not isBlastFarmingActive() and not State.blastInFlight and not State.bossRunActive and not State.pendingEventReturn and not isChaseOrLocked() then
                     task.delay(0.25, equipBestBookNow)
                 end
             end
@@ -495,7 +495,7 @@ return function(ctx)
         bind(LocalPlayer:GetAttributeChangedSignal("InChase"), function()
             if LocalPlayer:GetAttribute("InChase") ~= true then
                 invalidateBookSync(false)
-                if cfg.AutoBookTrain and not isBlastFarmingActive() and not State.blastInFlight and not State.bossRunActive and not State.pendingEventReturn and not isGachaBusy() and not isChaseOrLocked() then
+                if cfg.AutoBookTrain and not isBlastFarmingActive() and not State.blastInFlight and not State.bossRunActive and not State.pendingEventReturn and not isChaseOrLocked() then
                     task.delay(0.25, equipBestBookNow)
                 end
             end
@@ -506,7 +506,7 @@ return function(ctx)
                 if ok then
                     State.booksBought = State.booksBought + 1
                     invalidateBookSync(false)
-                    if cfg.AutoBookTrain and not State.pendingEventReturn and not isGachaBusy() and not isChaseOrLocked() then
+                    if cfg.AutoBookTrain and not State.pendingEventReturn and not isChaseOrLocked() then
                         task.delay(0.35, equipBestBookNow)
                     end
                 end
@@ -547,11 +547,10 @@ return function(ctx)
                     and not State.blastInFlight
                     and not State.bossRunActive
                     and not State.pendingEventReturn
-                    and not isGachaBusy()
                     and not isChaseOrLocked()
                 if canClaim then
                     task.wait(0.06)
-                    if not State.alive or not cfg.AutoBookTrain or isBlastFarmingActive() or State.blastInFlight or State.bossRunActive or State.pendingEventReturn or isGachaBusy() or isChaseOrLocked() then
+                    if not State.alive or not cfg.AutoBookTrain or isBlastFarmingActive() or State.blastInFlight or State.bossRunActive or State.pendingEventReturn or isChaseOrLocked() then
                         return
                     end
                     claimX2Multiplier()
@@ -561,14 +560,14 @@ return function(ctx)
 
         bind(LocalPlayer.CharacterAdded, function()
             invalidateBookSync(false)
-            if cfg.AutoBookTrain and not isBlastFarmingActive() and not State.blastInFlight and not State.bossRunActive and not State.pendingEventReturn and not isGachaBusy() and not isChaseOrLocked() then
+            if cfg.AutoBookTrain and not isBlastFarmingActive() and not State.blastInFlight and not State.bossRunActive and not State.pendingEventReturn and not isChaseOrLocked() then
                 task.delay(0.6, equipBestBookNow)
             end
         end, "Training.CharacterAdded")
 
         task.spawn(function()
             while State.alive do
-                if cfg.AutoBookTrain and not isBlastFarmingActive() and not State.blastInFlight and not State.bossRunActive and not State.pendingEventReturn and not isGachaBusy() and not isChaseOrLocked() then
+                if cfg.AutoBookTrain and not isBlastFarmingActive() and not State.blastInFlight and not State.bossRunActive and not State.pendingEventReturn and not isChaseOrLocked() then
                     equipBestBookNow()
                     tryAutoBuyBestBook()
                     local btn = getX2Button()
@@ -824,7 +823,7 @@ return function(ctx)
             end)
         end
         invalidateBookSync(false)
-        if cfg.AutoBookTrain and not isBlastFarmingActive() and not State.blastInFlight and not State.bossRunActive and not State.pendingEventReturn and not isGachaBusy() and not isChaseOrLocked() then
+        if cfg.AutoBookTrain and not isBlastFarmingActive() and not State.blastInFlight and not State.bossRunActive and not State.pendingEventReturn and not isChaseOrLocked() then
             task.delay(0.6, equipBestBookNow)
         end
     end
@@ -832,7 +831,7 @@ return function(ctx)
     if Rem.RebirthDone then
         bind(Rem.RebirthDone.OnClientEvent, function()
             invalidateBookSync(false)
-            if cfg.AutoBookTrain and not isBlastFarmingActive() and not State.blastInFlight and not State.bossRunActive and not State.pendingEventReturn and not isGachaBusy() and not isChaseOrLocked() then
+            if cfg.AutoBookTrain and not isBlastFarmingActive() and not State.blastInFlight and not State.bossRunActive and not State.pendingEventReturn and not isChaseOrLocked() then
                 task.delay(0.6, equipBestBookNow)
             end
         end, "Rebirth.Done")
@@ -856,7 +855,6 @@ return function(ctx)
             end
         end
     end)
-
 
     ctx.equipBestBookNow = equipBestBookNow
     ctx.isHoldingBook = isHoldingBook
